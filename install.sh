@@ -244,6 +244,55 @@ vps_ssh_verify() (
 	fi
 )
 
+# 只过滤已知提示。保留原始颜色、异常文本及未知的 KPANEL 状态。
+vps_filter_output() {
+	local line plain pending='' shown=0 skipped=0 blank=0 section= ansi=$'\033''\[[0-9;]*m'
+	local apt_notice='WARNING: apt does not have a stable CLI interface. Use with caution in scripts.'
+	local f2b_notice="WARNING 'allowipv6' not defined in 'Definition'. Using default one: 'auto'"
+	while IFS= read -r line || [[ -n $line ]]; do
+		plain=$line
+		while [[ $plain =~ $ansi ]]; do plain=${plain/"${BASH_REMATCH[0]}"/}; done
+		if [[ -z $plain ]]; then
+			if (( blank )); then continue; fi
+			blank=1
+		elif [[ $plain != "$apt_notice" ]]; then blank=0; fi
+		if [[ -n $pending ]]; then
+			# 上游 grep error 也会匹配正常赋值的 error_responses。
+			if [[ $plain =~ ^[[:space:]]+net\.ipv4\.icmp_ignore_bogus_error_responses[[:space:]]*=[[:space:]]*1[[:space:]]*$ ]]; then
+				skipped=1; continue
+			fi
+			if [[ $plain == '  '* ]]; then
+				if (( !shown )); then printf '%s\n' "$pending"; shown=1; fi
+			else
+				if (( !shown && !skipped )); then printf '%s\n' "$pending"; fi
+				pending=''
+			fi
+		fi
+		case "$plain" in
+			'━━━ 应用优化 ━━━') section=apply; continue ;;
+			'━━━ 优化摘要 ━━━') section=summary; continue ;;
+			'━━━ '*|'[OK] '*|'[FAIL] '*) section='' ;;
+		esac
+		case "$section:$plain" in
+			'apply:[✓] '*|apply:|summary:|summary:┌*┐|summary:├*┤|summary:│*│|summary:└*┘|\
+			'summary:网络优化完成！'|'summary:回滚命令: restore_network_defaults') continue ;;
+		esac
+		case "$plain" in
+			"$apt_notice"|*'fail2ban.configreader '*' '"$f2b_notice") continue ;;
+			'KPANEL_DNS_MANAGER systemd-resolved'|'KPANEL_DNS_MANAGER static'|'KPANEL_DNS_RESULT applied'|'KPANEL_DNS_RESULT unchanged') continue ;;
+			KPANEL_F2B_MANAGER_STATUS=applied|KPANEL_F2B_MANAGER_STATUS=unchanged) continue ;;
+			KPANEL_F2B_MANAGER_*=*)
+				if [[ $plain =~ ^KPANEL_F2B_MANAGER_(VERSION|EVENT_HEX)=[0-9a-fA-F]+$ ||
+				      $plain =~ ^KPANEL_F2B_MANAGER_(CURRENT_FAILED|TOTAL_FAILED|CURRENT_BANNED|TOTAL_BANNED|BANTIME|FINDTIME|MAXRETRY)=[0-9]+$ ||
+				      $plain =~ ^KPANEL_F2B_MANAGER_(INSTALLED|RUNNING|ENABLED|AUTOSTART)=true$ ||
+				      $plain =~ ^KPANEL_F2B_MANAGER_(BANS_TRUNCATED=false|JAIL=sshd|PROFILE=custom)$ ]]; then continue; fi ;;
+			'[!] 部分参数不支持（已跳过）:') pending=$line; shown=0; skipped=0; continue ;;
+		esac
+		printf '%s\n' "$line"
+	done
+	if [[ -n $pending && $shown == 0 && $skipped == 0 ]]; then printf '%s\n' "$pending"; fi
+}
+
 {
 vs_reboot=0
 [[ -t 1 && -n ${TERM:-} ]] && clear
@@ -269,4 +318,7 @@ echo -e "${gl_lv}一条龙系统调优已完成${gl_bai}"
 if [[ -f /run/reboot-required || $vs_reboot == 1 ]]; then
 	echo "请在新窗口确认 SSH 5522 能登录。"
 fi
-} </dev/null
+} </dev/null 2>&1 | vps_filter_output
+vs_result=("${PIPESTATUS[@]}")
+if (( vs_result[0] != 0 )); then exit "${vs_result[0]}"; fi
+exit "${vs_result[1]}"
