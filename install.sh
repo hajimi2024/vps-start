@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+# vps-start · 改自 https://github.com/kejilion/sh 的 13 → 66（v4.5.24）
+# 上游用户许可协议 https://blog.kejilion.pro/user-license-agreement/
+# bash install.sh --preview 仅显示菜单，不联网、不执行调优。
+gl_hong='\033[31m'
+gl_lv='\033[32m'
+gl_huang='\033[33m'
+gl_bai='\033[0m'
+
+vps_kernel_check() {
+	local status os arch running metas meta installed deps policy candidate image target
+	local -a matches=()
+	vs_kernel_verified=0
+	os=$( . /etc/os-release && printf '%s' "${ID:-}" ) || return 1
+	arch=$(dpkg --print-architecture) || return 1
+	running=$(uname -r) || return 1
+	[[ ${1:-} == --verbose ]] && echo "系统：$os / $arch    运行内核：$running"
+	case "$os:$arch" in
+		debian:amd64|debian:arm64|ubuntu:amd64|ubuntu:arm64) ;;
+		*) echo "[SKIP] 未适配的系统或架构，跳过内核检查"; return 0 ;;
+	esac
+	if command -v systemd-detect-virt >/dev/null && systemd-detect-virt --container --quiet; then
+		echo "[SKIP] 容器共享宿主机内核"
+		return 0
+	fi
+	# 只跟踪当前已安装的元包，避免把不同内核系列混在一起排序。
+	metas=$(dpkg-query -W -f='${db:Status-Status} ${Package} ${Version} ${Depends}\n' 'linux-image-*' 2>/dev/null) || {
+		echo "[WARN] 无法读取内核软件包，无法确认升级结果"
+		return 1
+	}
+	while read -r status meta installed deps; do
+		[[ $status == installed ]] || continue
+		case "$os:$meta" in
+			debian:linux-image-"$arch"|debian:linux-image-cloud-"$arch"|\
+			ubuntu:linux-image-generic|ubuntu:linux-image-virtual|\
+			ubuntu:linux-image-generic-hwe-*|ubuntu:linux-image-virtual-hwe-*)
+				matches+=("$meta $installed $deps") ;;
+		esac
+	done <<<"$metas"
+	if (( ${#matches[@]} != 1 )); then
+		echo "[WARN] 匹配到 ${#matches[@]} 个内核元包，无法确认唯一分支，未自动切换。"
+		return 0
+	fi
+	read -r meta installed deps <<<"${matches[0]}"
+	policy=$(LC_ALL=C apt-cache policy "$meta") || return 1
+	candidate=$(awk '$1=="Candidate:" {print $2}' <<<"$policy")
+	[[ ${1:-} == --verbose ]] && echo "$meta 已安装：$installed    APT 候选：$candidate"
+	[[ $installed == "$candidate" ]] || { echo "[WARN] 请检查锁定或分阶段更新。"; return 1; }
+	# Debian 13 版本名可包含 +deb13，不能靠分割连字符推断。
+	if [[ ! $deps =~ (^|[[:space:],])linux-image-([0-9][a-zA-Z0-9.+~-]*) ]]; then
+		echo "[WARN] 无法识别元包依赖的内核镜像"
+		return 1
+	fi
+	target=${BASH_REMATCH[2]}
+	image=$(dpkg-query -W -f='${db:Status-Status}' "linux-image-$target") || return 1
+	if [[ $image != installed || ! -s /boot/vmlinuz-$target ]]; then
+		echo "[WARN] 内核镜像 $target 不完整，请检查 /boot"
+		return 1
+	fi
+	[[ ${1:-} == --verbose ]] && echo "已安装目标内核：$target"
+	vs_kernel_verified=1
+	if [[ $target != "$running" ]]; then
+		vs_reboot=1
+		if [[ ${1:-} == --verbose ]]; then echo "[提示] 运行内核与目标不同，请核对启动项。"; fi
+	elif [[ ${1:-} == --verbose && -f /run/reboot-required ]]; then
+		echo "[提示] 系统请求重启。"
+	fi
+}
+
+# 重启后可单独核对，不加载上游脚本，不更新软件源。
+if [[ $# == 1 && $1 == --check-kernel ]]; then
+	vs_reboot=0
+	vps_kernel_check --verbose || exit 1
+	[[ $vs_kernel_verified == 1 && $vs_reboot == 0 ]] || exit 2
+	echo "[OK] 当前运行内核与已安装的目标内核一致"
+	exit 0
+fi
+
+echo "一条龙系统调优"
+echo "------------------------------------------------"
+echo "将对以下内容进行操作与优化"
+echo "1. 优化更新源、检查并修复依赖、升级系统及核对内核"
+echo "2. 清理系统垃圾文件"
+echo -e "3. 设置虚拟内存${gl_huang}1G${gl_bai}（内存 ≥ 16 GiB 或已有 Swap 时跳过）"
+echo -e "4. 设置 SSH 端口为 ${gl_huang}5522${gl_bai}，自动检查配置及监听"
+echo -e "5. 启动fail2ban防御SSH暴力破解"
+echo -e "6. 开启${gl_huang}BBR${gl_bai}加速"
+echo -e "7. 设置时区到${gl_huang}上海${gl_bai}"
+echo -e "8. 自动优化DNS地址${gl_huang}海外: 1.1.1.1 8.8.8.8  国内: 223.5.5.5 ${gl_bai}"
+echo -e "9. 设置网络为${gl_huang}ipv4优先${gl_bai}"
+echo -e "10. 安装基础工具${gl_huang}docker wget sudo tar unzip socat btop nano vim${gl_bai}"
+echo -e "11. Linux系统内核参数优化${gl_huang}自动根据网络环境调优${gl_bai}"
+echo "------------------------------------------------"
+[[ ${1:-} == --preview ]] && exit 0
+[[ $# == 0 || ( $# == 1 && $1 == --update-only ) ]] || exit 2
+[[ $EUID == 0 && $OSTYPE == linux* ]] || { echo '请在 Linux 上以 root 运行。' >&2; exit 1; }
+if [[ ${1:-} == --update-only ]]; then
+	echo "仅执行第 1 步，更新软件源和系统，不修改 SSH 端口，不重启。"
+else
+	echo -e "${gl_huang}SSH 将切换到 5522，请确认该端口可达并保留控制台入口。${gl_bai}"
+fi
+export DEBIAN_FRONTEND=noninteractive
+
+# 只载入固定版本的原版函数，跳过主菜单及 k 快捷键安装。
+vs_file=$(mktemp) || exit 1
+trap 'rm -f -- "$vs_file"' EXIT
+curl -fsSL --max-time 90 'https://raw.githubusercontent.com/kejilion/sh/c0d0bfb64bcc40b287e44ff3f4ca80dceeb338bb/kejilion.sh' -o "$vs_file" || exit 1
+echo 'a5903c96b44665a45f18d9a684f9b92fbb94be088e322aacf2bc6717ece70d3f  '"$vs_file" | sha256sum -c --status || { echo '科技 Lion 脚本校验失败' >&2; exit 1; }
+vs_action=${1:-}
+export KJ_SYSTEM_TUNING_NONINTERACTIVE=1
+source <(sed '37111,$d' "$vs_file") </dev/null || exit 1
+declare -F kpanel_system_tuning_run_item kpanel_system_tuning_item_ready f2b_status >/dev/null || exit 1
+
+# 不调用原版 fix_dpkg，避免强杀正在运行的软件包管理器。
+vps_apt_upgrade() (
+	export DEBIAN_FRONTEND=noninteractive
+	local audit
+	local -a apt_cmd=(apt-get -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold)
+	apt-get -o APT::Update::Error-Mode=any update || return 1
+	audit=$(dpkg --audit) || return 1
+	if [[ -n $audit ]]; then
+		echo "[WARN] 检测到未完成的安装，尝试继续配置"
+		dpkg --configure -a || echo "[WARN] 将继续检查依赖"
+	fi
+	if ! "${apt_cmd[@]}" check; then
+		echo "[WARN] 软件包检查失败，尝试修复依赖（禁止卸载）"
+		"${apt_cmd[@]}" -y --no-remove --fix-broken install || return 1
+		"${apt_cmd[@]}" check || return 1
+	fi
+	"${apt_cmd[@]}" -y --no-remove dist-upgrade || return 1
+	"${apt_cmd[@]}" check || return 1
+	audit=$(dpkg --audit) || return 1
+	[[ -z $audit ]] || { echo "$audit"; return 1; }
+)
+
+if command -v apt-get >/dev/null; then
+	linux_update() { vps_apt_upgrade; }
+	# 仅清理下载缓存，保留旧内核供回退。
+	linux_clean() { apt-get clean; }
+fi
+
+# 原版逐项状态输出。
+kpanel_system_tuning_menu_item() {
+	local item="$1" index="$2" label="$3"
+	echo "------------------------------------------------"
+	if ! kpanel_system_tuning_run_item "$item"; then
+		echo -e "[${gl_hong}FAIL${gl_bai}] ${index}/11. ${label}，一条龙调优已停止"
+		return 1
+	fi
+	# 上游的更新命令在子 shell 运行，回到主进程再记录是否需要重启。
+	if [[ $item == system-update ]] && command -v apt-get >/dev/null && ! vps_kernel_check; then
+		echo -e "[${gl_hong}FAIL${gl_bai}] 1/11. 内核检查未通过，停止后续调优"
+		return 1
+	fi
+	if [[ $item == basic-tools ]]; then
+		if kpanel_system_tuning_item_ready "$item" && btop --version >/dev/null 2>&1; then
+			echo -e "[${gl_lv}OK${gl_bai}] ${index}/11. 默认系统工具已安装"
+		else
+			echo -e "[${gl_huang}WARN${gl_bai}] ${index}/11. 部分默认系统工具未安装或不可用，继续调优"
+		fi
+		return 0
+	fi
+	case "$item" in system-update|system-cleanup|dns-auto) ;; *)
+		if ! kpanel_system_tuning_item_ready "$item"; then
+			echo -e "[${gl_hong}FAIL${gl_bai}] ${index}/11. ${label}，完成态回读失败，一条龙调优已停止"
+			return 1
+		fi
+	;; esac
+	echo -e "[${gl_lv}OK${gl_bai}] ${index}/11. ${label}"
+}
+
+vps_memory() {
+	local online
+	read -r ram swap < <(awk '/^MemTotal:/ {m=$2} /^SwapTotal:/ {s=$2} END {print m,s}' /proc/meminfo)
+	# 在线内存块包含内核预留的部分，避免把 16 GiB 机器误判为 15.x GiB。
+	online=$(LC_ALL=C lsmem -b -n -r -o SIZE,STATE 2>/dev/null | awk '$2=="online" {n+=$1} END {printf "%.0f",n/1024}')
+	[[ $ram =~ ^[1-9][0-9]*$ ]] || return 1
+	if (( online > ram )); then ram=$online; fi
+}
+
+vps_swap() {
+	local ram swap reason
+	if ! vps_memory || [[ ! $ram =~ ^[1-9][0-9]*$ || ! $swap =~ ^[0-9]+$ ]]; then
+		reason="无法读取内存信息"
+	elif (( ram >= 16777216 )); then
+		reason="内存 ≥ 16 GiB"
+	elif (( swap > 0 )) || [[ -e /swapfile || -L /swapfile ]] || grep -Eq '^[[:space:]]*[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap[[:space:]]' /etc/fstab; then
+		reason="保留已有 Swap 配置"
+	else
+		kpanel_system_tuning_menu_item swap-1g 3 "设置虚拟内存${gl_huang}1G${gl_bai}"
+		return $?
+	fi
+	echo "------------------------------------------------"
+	echo -e "[${gl_huang}SKIP${gl_bai}] 3/11. ${reason}，跳过虚拟内存配置"
+}
+
+vps_ssh_ready() {
+	sshd -t && sshd -T | grep -qx 'port 5522' &&
+		ss -H -ltnp 'sport = :5522' | awk '
+			/"sshd"/ && $4 !~ /^(127\.|\[::1\]:|\[::ffff:127\.)/ {ok=1}
+			END {exit !ok}'
+}
+
+vps_ssh_verify() (
+	# EXIT 回调在函数局部变量释放后执行，回退状态保存在这个独立子 shell 中。
+	vs_config=/etc/ssh/sshd_config vs_backup='' vs_mode=service
+	echo "------------------------------------------------"
+	kpanel_system_tuning_ensure_ssh_server || return 1
+	if ! vps_ssh_ready; then
+		[[ -f $vs_config && ! -L $vs_config ]] && sshd -t || return 1
+		if systemctl is-active --quiet ssh.socket 2>/dev/null; then vs_mode=socket; fi
+		vs_backup=$(mktemp /etc/ssh/vps-start.XXXXXXXX) || return 1
+		cp -p "$vs_config" "$vs_backup" || { rm -f -- "$vs_backup"; return 1; }
+		trap 'exit 1' HUP INT TERM
+		trap 'if ! cmp -s "$vs_backup" "$vs_config"; then
+			if ! cp -p "$vs_backup" "$vs_config" || ! sshd -t || ! restart_ssh_port "$vs_mode"; then
+				echo "[FAIL] SSH 配置恢复失败，请保留当前连接，备份在 $vs_backup" >&2
+				exit 1
+			fi
+			echo "[WARN] 已恢复原 SSH 配置，请确认原端口能登录。"
+		fi
+		rm -f -- "$vs_backup"' EXIT
+		KJ_SSH_PORT_NONINTERACTIVE=1 kpanel_ssh_port_noninteractive 5522 \
+			> >(sed '/^SSH 端口已修改为: 5522$/d; /^KPANEL_SSH_/d; /^请保留当前连接，确认安全组和防火墙放行后/d') || return 1
+	fi
+	vps_ssh_ready || return 1
+	trap - EXIT HUP INT TERM
+	if [[ -n $vs_backup ]]; then
+		rm -f -- "$vs_backup"
+		echo -e "[${gl_lv}OK${gl_bai}] 4/11. SSH端口号已改为：5522"
+	else
+		echo -e "[${gl_lv}OK${gl_bai}] 4/11. SSH端口号已是：5522"
+	fi
+)
+
+{
+vs_reboot=0
+[[ -t 1 && -n ${TERM:-} ]] && clear
+kpanel_system_tuning_menu_item system-update 1 "系统升级及依赖检查" || exit 1
+if [[ $vs_action == --update-only ]]; then
+	if [[ -f /run/reboot-required || $vs_reboot == 1 ]]; then echo "请手动重启服务器。"; fi
+	exit 0
+fi
+kpanel_system_tuning_menu_item system-cleanup 2 "清理系统垃圾文件" || exit 1
+vps_swap || exit 1
+vps_ssh_verify || { echo -e "[${gl_hong}FAIL${gl_bai}] 4/11. SSH 5522 验证未通过，停止调优，请勿重启"; exit 1; }
+kpanel_system_tuning_menu_item ssh-defense 5 "启动fail2ban防御SSH暴力破解" || exit 1
+cd ~ || exit 1
+f2b_status
+kpanel_system_tuning_menu_item bbr 6 "开启${gl_huang}BBR${gl_bai}加速" || exit 1
+kpanel_system_tuning_menu_item timezone-shanghai 7 "设置时区到${gl_huang}上海${gl_bai}" || exit 1
+kpanel_system_tuning_menu_item dns-auto 8 "自动优化DNS地址" || exit 1
+kpanel_system_tuning_menu_item ipv4-preferred 9 "设置网络为${gl_huang}IPv4优先${gl_bai}" || exit 1
+kpanel_system_tuning_menu_item basic-tools 10 "安装默认系统工具" || exit 1
+kpanel_system_tuning_menu_item kernel-auto 11 "Linux系统内核参数优化" || exit 1
+vps_ssh_ready || { echo "[FAIL] SSH 5522 最终检查未通过，请保留当前连接，暂勿重启"; exit 1; }
+echo -e "${gl_lv}一条龙系统调优已完成${gl_bai}"
+if [[ -f /run/reboot-required || $vs_reboot == 1 ]]; then
+	echo "请在新窗口确认 SSH 5522 能登录。"
+fi
+} </dev/null
