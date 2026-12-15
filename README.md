@@ -61,7 +61,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/in
 
 - **当前发布版**只处理 SSH 端口和监听检查，不包含自动禁用 SSH 密码登录的功能，也不支持 `--key-only`。
 - **重复执行**会从头开始，不支持断点续跑。已有服务器的 SSH 端口、DNS、时区和网络参数可能被改写。已有业务请先备份，并在测试环境验证。
-- **本地文件**与 GitHub 命令分开使用。若已将脚本保存为 `/root/install.sh`，可以运行 `bash /root/install.sh`。这只执行该文件，不会自动同步仓库更新。
+- **每次在线运行**。上面的命令通过 Bash 进程替换执行，不在 VPS 上保存 `install.sh`。运行时会生成临时文件，并在正常退出时清理上游主脚本。系统配置和已安装的软件会保留。
 - 脚本不部署 WordPress，不切换 LDNMP 优化模式。完整流程尚未完成实机验证。
 
 ## 上游
