@@ -35,6 +35,16 @@ bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/in
 bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh) --check-kernel
 ```
 
+### 只设置命令行配色
+
+已有服务器可单独执行下方命令，无需重复系统升级或修改 SSH 端口。完整流程会自动执行这一步。
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh) --prompt-only
+```
+
+用 root 重新连接 SSH 后，在支持 ANSI 颜色的 Bash 终端中，用户名为紫色，主机名为青色，当前路径为黄色。脚本在 root 的 `.bashrc` 和 Bash 使用的登录配置文件末尾追加带有 `# vps-start: prompt-2` 标记的设置。重复运行不会重复追加。如需恢复原配色，删除这两处标记所在行并重新登录。
+
 ## 运行后如何登录
 
 1. 保留原窗口，在 Termius 新建连接，沿用原 IP、用户名和登录凭据，将端口填为 `5522`。
@@ -56,6 +66,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/in
 | 9 | 设置 IPv4 优先 |
 | 10 | 安装并检查 Docker、btop 等基础工具 |
 | 11 | 自动调优 Linux 内核网络参数 |
+| 12 | 命令行美化，使用科技 Lion「13 → 32 → 2」配色 |
 
 ## 使用边界
 

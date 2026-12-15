@@ -76,6 +76,34 @@ if [[ $# == 1 && $1 == --check-kernel ]]; then
 	exit 0
 fi
 
+# 科技 Lion 13 → 32 → 2。只追加交互式 Bash 的提示符，不执行现有启动文件。
+vps_prompt() (
+	umask 077
+	local home=~root login file line
+	login="$home/.profile"
+	for file in "$home/.bash_profile" "$home/.bash_login"; do
+		if [[ -f $file && -r $file ]]; then login=$file; break; fi
+	done
+	IFS= read -r line <<'VPS_PROMPT'
+case "$-" in *i*) if [ -n "${BASH_VERSION:-}" ]; then PS1='\[\033[1;35m\]\u\[\033[0m\]@\[\033[1;36m\]\h\[\033[0m\] \[\033[1;33m\]\w\[\033[0m\] # '; fi ;; esac # vps-start: prompt-2
+VPS_PROMPT
+	for file in "$home/.bashrc" "$login"; do
+		[[ ! -L $file && ( ! -e $file || -f $file ) ]] || return 1
+		if [[ -f $file ]]; then bash -n "$file" || return 1; fi
+	done
+	for file in "$home/.bashrc" "$login"; do
+		if [[ -f $file ]] && grep -Fqx -- "$line" "$file"; then continue; fi
+		printf '\n%s\n' "$line" >> "$file" || return 1
+	done
+)
+
+if [[ $# == 1 && $1 == --prompt-only ]]; then
+	[[ $EUID == 0 && $OSTYPE == linux* ]] || { echo '请在 Linux 上以 root 运行。' >&2; exit 1; }
+	vps_prompt || { echo "[FAIL] 请检查 root 的 Bash 启动文件"; exit 1; }
+	echo "[OK] 命令行美化已完成，重新连接 SSH 后生效"
+	exit 0
+fi
+
 echo "一条龙系统调优"
 echo "------------------------------------------------"
 echo "将对以下内容进行操作与优化"
@@ -90,6 +118,7 @@ echo -e "8. 自动优化DNS地址${gl_huang}海外: 1.1.1.1 8.8.8.8  国内: 223
 echo -e "9. 设置网络为${gl_huang}ipv4优先${gl_bai}"
 echo -e "10. 安装基础工具${gl_huang}docker wget sudo tar unzip socat btop nano vim${gl_bai}"
 echo -e "11. Linux系统内核参数优化${gl_huang}自动根据网络环境调优${gl_bai}"
+echo "12. 命令行美化（科技 Lion 第 2 套配色）"
 echo "------------------------------------------------"
 [[ ${1:-} == --preview ]] && exit 0
 [[ $# == 0 || ( $# == 1 && $1 == --update-only ) ]] || exit 2
@@ -144,29 +173,29 @@ kpanel_system_tuning_menu_item() {
 	local item="$1" index="$2" label="$3"
 	echo "------------------------------------------------"
 	if ! kpanel_system_tuning_run_item "$item"; then
-		echo -e "[${gl_hong}FAIL${gl_bai}] ${index}/11. ${label}，一条龙调优已停止"
+		echo -e "[${gl_hong}FAIL${gl_bai}] ${index}/12. ${label}，一条龙调优已停止"
 		return 1
 	fi
 	# 上游的更新命令在子 shell 运行，回到主进程再记录是否需要重启。
 	if [[ $item == system-update ]] && command -v apt-get >/dev/null && ! vps_kernel_check; then
-		echo -e "[${gl_hong}FAIL${gl_bai}] 1/11. 内核检查未通过，停止后续调优"
+		echo -e "[${gl_hong}FAIL${gl_bai}] 1/12. 内核检查未通过，停止后续调优"
 		return 1
 	fi
 	if [[ $item == basic-tools ]]; then
 		if kpanel_system_tuning_item_ready "$item" && btop --version >/dev/null 2>&1; then
-			echo -e "[${gl_lv}OK${gl_bai}] ${index}/11. 默认系统工具已安装"
+			echo -e "[${gl_lv}OK${gl_bai}] ${index}/12. 默认系统工具已安装"
 		else
-			echo -e "[${gl_huang}WARN${gl_bai}] ${index}/11. 部分默认系统工具未安装或不可用，继续调优"
+			echo -e "[${gl_huang}WARN${gl_bai}] ${index}/12. 部分默认系统工具未安装或不可用，继续调优"
 		fi
 		return 0
 	fi
 	case "$item" in system-update|system-cleanup|dns-auto) ;; *)
 		if ! kpanel_system_tuning_item_ready "$item"; then
-			echo -e "[${gl_hong}FAIL${gl_bai}] ${index}/11. ${label}，完成态回读失败，一条龙调优已停止"
+			echo -e "[${gl_hong}FAIL${gl_bai}] ${index}/12. ${label}，完成态回读失败，一条龙调优已停止"
 			return 1
 		fi
 	;; esac
-	echo -e "[${gl_lv}OK${gl_bai}] ${index}/11. ${label}"
+	echo -e "[${gl_lv}OK${gl_bai}] ${index}/12. ${label}"
 }
 
 vps_memory() {
@@ -191,7 +220,7 @@ vps_swap() {
 		return $?
 	fi
 	echo "------------------------------------------------"
-	echo -e "[${gl_huang}SKIP${gl_bai}] 3/11. ${reason}，跳过虚拟内存配置"
+	echo -e "[${gl_huang}SKIP${gl_bai}] 3/12. ${reason}，跳过虚拟内存配置"
 }
 
 vps_ssh_ready() {
@@ -238,9 +267,9 @@ vps_ssh_verify() (
 	trap - EXIT HUP INT TERM
 	if [[ -n $vs_backup ]]; then
 		rm -f -- "$vs_backup"
-		echo -e "[${gl_lv}OK${gl_bai}] 4/11. SSH端口号已改为：5522"
+		echo -e "[${gl_lv}OK${gl_bai}] 4/12. SSH端口号已改为：5522"
 	else
-		echo -e "[${gl_lv}OK${gl_bai}] 4/11. SSH端口号已是：5522"
+		echo -e "[${gl_lv}OK${gl_bai}] 4/12. SSH端口号已是：5522"
 	fi
 )
 
@@ -314,7 +343,7 @@ if [[ $vs_action == --update-only ]]; then
 fi
 kpanel_system_tuning_menu_item system-cleanup 2 "清理系统垃圾文件" || exit 1
 vps_swap || exit 1
-vps_ssh_verify || { echo -e "[${gl_hong}FAIL${gl_bai}] 4/11. SSH 5522 验证未通过，停止调优，请勿重启"; exit 1; }
+vps_ssh_verify || { echo -e "[${gl_hong}FAIL${gl_bai}] 4/12. SSH 5522 验证未通过，停止调优，请勿重启"; exit 1; }
 kpanel_system_tuning_menu_item ssh-defense 5 "启动fail2ban防御SSH暴力破解" || exit 1
 cd ~ || exit 1
 f2b_status
@@ -324,6 +353,12 @@ kpanel_system_tuning_menu_item dns-auto 8 "自动优化DNS地址" || exit 1
 kpanel_system_tuning_menu_item ipv4-preferred 9 "设置网络为${gl_huang}IPv4优先${gl_bai}" || exit 1
 kpanel_system_tuning_menu_item basic-tools 10 "安装默认系统工具" || exit 1
 kpanel_system_tuning_menu_item kernel-auto 11 "Linux系统内核参数优化" || exit 1
+echo "------------------------------------------------"
+if vps_prompt; then
+	echo -e "[${gl_lv}OK${gl_bai}] 12/12. 命令行美化已完成，重新连接 SSH 后生效"
+else
+	echo -e "[${gl_huang}WARN${gl_bai}] 12/12. 命令行美化未完成，请检查 root 的 Bash 启动文件"
+fi
 vps_ssh_ready || { echo "[FAIL] SSH 5522 最终检查未通过，请保留当前连接，暂勿重启"; exit 1; }
 echo -e "${gl_lv}一条龙系统调优已完成${gl_bai}"
 if [[ -f /run/reboot-required || $vs_reboot == 1 ]]; then
