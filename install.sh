@@ -246,7 +246,7 @@ vps_ssh_verify() (
 
 # 只过滤已知提示。保留原始颜色、异常文本及未知的 KPANEL 状态。
 vps_filter_output() {
-	local line plain pending='' shown=0 skipped=0 blank=0 section= ansi=$'\033''\[[0-9;]*m'
+	local line plain pending='' shown=0 skipped=0 blank=0 sponsors=0 section= ansi=$'\033''\[[0-9;]*m'
 	local apt_notice='WARNING: apt does not have a stable CLI interface. Use with caution in scripts.'
 	local f2b_notice="WARNING 'allowipv6' not defined in 'Definition'. Using default one: 'auto'"
 	while IFS= read -r line || [[ -n $line ]]; do
@@ -267,6 +267,17 @@ vps_filter_output() {
 				if (( !shown && !skipped )); then printf '%s\n' "$pending"; fi
 				pending=''
 			fi
+		fi
+		# 只隐藏 LinuxMirrors 页脚和赞助商链接行，遇到其他输出立即恢复。
+		case "$plain" in
+			*'脚本运行完毕，更多使用教程详见官网'*'https://linuxmirrors.cn'*) continue ;;
+			*'【赞助商广告】'*) sponsors=1; continue ;;
+			'Powered by LinuxMirrors'*) sponsors=0; continue ;;
+		esac
+		if (( sponsors )) && [[ -n $plain ]]; then
+			if [[ $plain =~ ^[[:space:]]+[^[:space:]]+[[:space:]]+.+[[:space:]]+https?://[^[:space:]]+[[:space:]]*$ &&
+			      ! $plain =~ (错误|失败|WARN|ERROR|FAIL|[Ee]rror) ]]; then continue; fi
+			sponsors=0
 		fi
 		case "$plain" in
 			'━━━ 应用优化 ━━━') section=apply; continue ;;
