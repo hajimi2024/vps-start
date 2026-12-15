@@ -1,28 +1,68 @@
 # vps-start
 
-用于新建 Ubuntu 或 Debian VPS 的 Bash 初始化脚本。已做本地模拟测试，尚未在真实 VPS 完成整套验证。
+适用于新装 Ubuntu 或 Debian 的 VPS。用 root 登录后，在 Bash 终端中复制命令即可运行，无需手动上传文件。需要安装 `curl`，并能访问 GitHub。
 
-## 运行前
+## 一键运行
 
-完整执行会升级系统、调整软件源、DNS、网络与内核参数、安装 Docker 等工具，并将 SSH 端口改为 **TCP 5522**。脚本无需交互确认，不会自动重启。
-
-请先在服务商防火墙放行 TCP 5522，确认能使用控制台救援，并为已有数据做好备份。保留原 SSH 会话，执行后另开窗口验证登录。脚本能检查本机监听，无法确认外网可达性。
-
-## 使用
-
-将 `install.sh` 上传到服务器，在文件所在目录执行。先预览，再以 root 身份运行完整流程。
+> [!WARNING]
+> 完整运行无需确认，会把 SSH 端口改为 **TCP 5522**。先在服务商防火墙或安全组中允许你的管理 IP 访问该端口，确认能使用网页控制台救援。请保留当前 SSH 窗口。
 
 ```bash
-bash install.sh --preview
-bash install.sh
+bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh)
 ```
 
-| 命令 | 用途 |
-| --- | --- |
-| `bash install.sh --update-only` | 只运行系统更新、依赖检查和内核核对，可能修改软件源 |
-| `bash install.sh --check-kernel` | 只读核对运行内核和目标内核，无需加载上游脚本 |
+这条命令每次都会下载并执行 `main` 分支当前的 [install.sh](./install.sh)。脚本不会自动重启。第一次使用建议先预览。
 
-系统更新使用当前 APT 候选版本。内存达到 16 GiB 或已有 Swap 时跳过 Swap 配置。脚本不执行 LDNMP 模式切换。重启前请确认能通过新端口登录。
+### 只预览菜单
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh) --preview
+```
+
+### 只更新系统
+
+执行第 1 步，可能更换软件源、修复依赖并升级软件包。不会执行 SSH 端口切换和后续调优。
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh) --update-only
+```
+
+### 只检查内核
+
+只读核对当前内核与已安装的目标内核。重启后可用这条命令确认新内核是否生效。
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh) --check-kernel
+```
+
+## 运行后如何登录
+
+1. 保留原窗口，在 Termius 新建连接，沿用原 IP、用户名和登录凭据，将端口填为 `5522`。
+2. 确认新窗口能进入命令行，再关闭旧窗口。脚本只能检查本机监听，无法确认外部网络是否放行。
+3. 如果连接失败，保留旧窗口，不要重启。先检查服务商防火墙、系统防火墙和 SSH 监听状态。
+
+## 完整流程
+
+| 步骤 | 操作 |
+| --- | --- |
+| 1 | 优化软件源，检查依赖，升级软件包并核对内核 |
+| 2 | 清理 APT 下载缓存，保留旧内核 |
+| 3 | 内存低于 16 GiB 且没有已有 Swap 配置时，设置 1 GiB Swap |
+| 4 | 设置 SSH 端口为 5522，验证配置和本机监听 |
+| 5 | 启用 Fail2ban 的 SSH 防护 |
+| 6 | 开启 BBR |
+| 7 | 将时区设置为上海 |
+| 8 | 根据网络环境设置 DNS |
+| 9 | 设置 IPv4 优先 |
+| 10 | 安装并检查 Docker、btop 等基础工具 |
+| 11 | 自动调优 Linux 内核网络参数 |
+
+## 使用边界
+
+- **当前发布版**只处理 SSH 端口和监听检查，不包含自动禁用 SSH 密码登录的功能，也不支持 `--key-only`。
+- **重复执行**会从头开始，不支持断点续跑。已有服务器的 SSH 端口、DNS、时区和网络参数可能被改写。已有业务请先备份，并在测试环境验证。
+- **本地文件**与 GitHub 命令分开使用。若已将脚本保存为 `/root/install.sh`，可以运行 `bash /root/install.sh`。这只执行该文件，不会自动同步仓库更新。
+- 脚本不部署 WordPress，不切换 LDNMP 优化模式。完整流程尚未完成实机验证。
 
 ## 上游
 
