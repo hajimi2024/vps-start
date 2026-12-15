@@ -205,7 +205,18 @@ vps_ssh_verify() (
 	# EXIT 回调在函数局部变量释放后执行，回退状态保存在这个独立子 shell 中。
 	vs_config=/etc/ssh/sshd_config vs_backup='' vs_mode=service
 	echo "------------------------------------------------"
-	kpanel_system_tuning_ensure_ssh_server || return 1
+	# 已安装 OpenSSH 时保留当前 socket/service 启动方式。
+	if ! kpanel_system_tuning_ssh_server_ready; then
+		kpanel_system_tuning_ensure_ssh_server || return 1
+	fi
+	# /run 是临时文件系统。先准备特权分离目录，再运行 sshd -t/-T。
+	if [[ -L /run/sshd ]]; then
+		echo "[FAIL] /run/sshd 是符号链接，请检查 SSH 运行目录"
+		return 1
+	fi
+	if [[ ! -d /run/sshd ]]; then
+		command install -d -o root -g root -m 0755 /run/sshd || return 1
+	fi
 	if ! vps_ssh_ready; then
 		[[ -f $vs_config && ! -L $vs_config ]] && sshd -t || return 1
 		if systemctl is-active --quiet ssh.socket 2>/dev/null; then vs_mode=socket; fi
