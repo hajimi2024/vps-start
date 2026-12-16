@@ -27,6 +27,16 @@ bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/in
 bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh) --update-only
 ```
 
+### 只更新 DNS
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh) --dns-only
+```
+
+第 8 步根据地区选择预设 DNS。使用 systemd-resolved 的标准 stub 链接时，脚本保留持久配置，将 `/etc/resolv.conf` 指向 `/run/systemd/resolve/resolv.conf`。科技 Lion 的系统信息将显示系统维护的上游列表，可能包含网卡提供的 DNS。脚本验证域名解析，失败时尝试恢复原配置。
+
+直接读取该文件的程序会绕过 systemd-resolved 的本地缓存和按接口选择 DNS 的机制。依赖 VPN 或内网分域解析的服务器请先评估影响。
+
 ### 只检查内核
 
 只读核对当前内核与已安装的目标内核。重启后可用这条命令确认新内核是否生效。

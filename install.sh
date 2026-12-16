@@ -114,16 +114,18 @@ echo -e "4. 设置 SSH 端口为 ${gl_huang}5522${gl_bai}，自动检查配置�
 echo -e "5. 启动fail2ban防御SSH暴力破解"
 echo -e "6. 开启${gl_huang}BBR${gl_bai}加速"
 echo -e "7. 设置时区到${gl_huang}上海${gl_bai}"
-echo -e "8. 自动优化DNS地址${gl_huang}海外: 1.1.1.1 8.8.8.8  国内: 223.5.5.5 ${gl_bai}"
+echo -e "8. 自动优化DNS地址${gl_huang}海外: 1.1.1.1 8.8.8.8  国内: 223.5.5.5 183.60.83.19${gl_bai}"
 echo -e "9. 设置网络为${gl_huang}ipv4优先${gl_bai}"
 echo -e "10. 安装基础工具${gl_huang}docker wget sudo tar unzip socat btop nano vim${gl_bai}"
 echo -e "11. Linux系统内核参数优化${gl_huang}自动根据网络环境调优${gl_bai}"
 echo "12. 命令行美化（科技 Lion 第 2 套配色）"
 echo "------------------------------------------------"
 [[ ${1:-} == --preview ]] && exit 0
-[[ $# == 0 || ( $# == 1 && $1 == --update-only ) ]] || exit 2
+[[ $# == 0 || ( $# == 1 && ( $1 == --update-only || $1 == --dns-only ) ) ]] || exit 2
 [[ $EUID == 0 && $OSTYPE == linux* ]] || { echo '请在 Linux 上以 root 运行。' >&2; exit 1; }
-if [[ ${1:-} == --update-only ]]; then
+if [[ ${1:-} == --dns-only ]]; then
+	echo "仅执行第 8 步，更新并验证 DNS。"
+elif [[ ${1:-} == --update-only ]]; then
 	echo "仅执行第 1 步，更新软件源和系统，不修改 SSH 端口，不重启。"
 else
 	echo -e "${gl_huang}SSH 将切换到 5522，请确认该端口可达并保留控制台入口。${gl_bai}"
@@ -168,11 +170,79 @@ if command -v apt-get >/dev/null; then
 	linux_clean() { apt-get clean; }
 fi
 
+# 保留上游的地区判断和持久化配置，只切换 systemd 管理的 DNS 链接。
+vps_dns_apply() (
+	local link=/etc/resolv.conf upstream=/run/systemd/resolve/resolv.conf
+	local conf=/etc/systemd/resolved.conf.d/90-kpanel.conf target managed=0 immutable=false
+	local saved ns expected addr host flags cmd
+	for cmd in getent timeout; do command -v "$cmd" >/dev/null || exit 1; done
+	target=$(readlink -f "$link") || exit 1
+	case "$target" in
+		/run/systemd/resolve/stub-resolv.conf|"$upstream")
+			[[ -L $link && ! -L $conf ]] && systemctl is-active --quiet systemd-resolved.service ||
+				{ echo "[FAIL] 请检查 systemd-resolved 服务及配置"; exit 1; }
+			managed=1 ;;
+		*)
+			[[ ! -L $link && -f $link ]] || { echo "[FAIL] DNS 由其他服务管理，未修改"; exit 1; }
+			flags=$(lsattr -d "$link" 2>/dev/null | awk '{print $1}')
+			if [[ $flags == *i* ]]; then immutable=true; fi ;;
+	esac
+	saved=$(mktemp -d /etc/.vps-start-dns.XXXXXXXX) || exit 1
+	cp -Pp "$link" "$saved/original" || exit 1
+	if (( managed )) && [[ -e $conf ]]; then cp -p "$conf" "$saved/config" || exit 1; fi
+	trap 'exit 1' INT TERM HUP
+	trap 'rc=$?
+		if (( rc != 0 )); then
+			echo "[WARN] DNS 更新或解析验证失败，正在恢复配置（备份目录 $saved）" >&2
+			if (( managed )); then
+				if [[ -f $saved/config ]]; then
+					cp -p "$saved/config" "$conf" || exit 1
+				else
+					rm -f -- "$conf" || exit 1
+				fi
+				mv -Tf "$saved/original" "$link" || exit 1
+				systemctl reload-or-restart systemd-resolved.service || exit 1
+			else
+				kpanel_dns_restore_file "$link" "$saved/original" true "$immutable" || exit 1
+			fi
+		fi
+		rm -f -- "$saved/original" "$saved/config" "$saved/new"
+		rmdir "$saved"' EXIT
+	kpanel_system_tuning_run_item dns-auto || exit 1
+	if (( managed )); then
+		[[ -s $upstream ]] || exit 1
+		expected=$(sed -n 's/^DNS=//p' "$conf")
+		[[ -n $expected ]] || exit 1
+		local -a addresses
+		IFS=" " read -r -a addresses <<<"$expected"
+		(( ${#addresses[@]} )) || exit 1
+		for addr in "${addresses[@]}"; do
+			awk -v ip="$addr" '$1=="nameserver" && $2==ip {found=1} END {exit !found}' "$upstream" || exit 1
+		done
+		if [[ $target != "$upstream" ]]; then
+			ln -s "$upstream" "$saved/new" && mv -Tf "$saved/new" "$link" || exit 1
+		fi
+	fi
+	ns=$(awk '$1=="nameserver" {print $2}' "$link" | paste -sd ' ' -)
+	[[ -n $ns ]] || exit 1
+	for host in github.com ubuntu.com; do
+		if timeout 8 getent -s dns ahosts "$host" >/dev/null; then
+			echo "DNS地址: $ns"
+			exit 0
+		fi
+	done
+	exit 1
+)
+
+vps_run_item() {
+	if [[ $1 == dns-auto ]]; then vps_dns_apply; else kpanel_system_tuning_run_item "$1"; fi
+}
+
 # 原版逐项状态输出。
 kpanel_system_tuning_menu_item() {
 	local item="$1" index="$2" label="$3"
 	echo "------------------------------------------------"
-	if ! kpanel_system_tuning_run_item "$item"; then
+	if ! vps_run_item "$item"; then
 		echo -e "[${gl_hong}FAIL${gl_bai}] ${index}/12. ${label}，一条龙调优已停止"
 		return 1
 	fi
@@ -334,6 +404,10 @@ vps_filter_output() {
 }
 
 {
+if [[ $vs_action == --dns-only ]]; then
+	kpanel_system_tuning_menu_item dns-auto 8 "自动优化DNS地址" || exit 1
+	exit 0
+fi
 vs_reboot=0
 [[ -t 1 && -n ${TERM:-} ]] && clear
 kpanel_system_tuning_menu_item system-update 1 "系统升级及依赖检查" || exit 1
