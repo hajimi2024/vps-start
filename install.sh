@@ -15,7 +15,7 @@ gl_bai='\033[0m'
 vps_start_fail() { echo "[FAIL] $*" >&2; return 1; }
 
 vps_start_lock() {
-	install -d -m 700 "$VPS_START_STATE" "$VPS_START_LOG" || return 1
+	command install -d -m 700 "$VPS_START_STATE" "$VPS_START_LOG" || return 1
 	exec 9>"$VPS_START_STATE/run.lock" || return 1
 	flock -n 9 || { echo '[FAIL] 已有 VPS Start 任务正在运行' >&2; return 1; }
 	exec > >(tee -a "$VPS_START_LOG/$(date -u +%Y%m%dT%H%M%S)-$$.log") 2>&1
@@ -469,7 +469,7 @@ vps_ssh_verify() (
 	fi
 	id=$(date -u +%Y%m%dT%H%M%S)-$$
 	tx="$VPS_START_STATE/$id"
-	install -d -m 700 "$tx" || return 1
+	command install -d -m 700 "$tx" || return 1
 	cp -p "$vs_config" "$tx/sshd_config" || return 1
 	printf '%s\n' "${SSH_CONNECTION:-}" >"$tx/connection"
 	vps_start_arm_ssh_rollback "$id" "$tx" || return 1

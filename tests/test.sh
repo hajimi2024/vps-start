@@ -25,6 +25,12 @@ if grep -q 'kpanel_system_tuning_menu_item swap-1g' install.sh; then
 else
 	echo '[OK] swap wrapper boundary'
 fi
+if grep -qE '^[[:space:]]*install -d' install.sh; then
+	echo '[FAIL] unqualified install command may be shadowed by Kejilion'
+	fail=1
+else
+	echo '[OK] system install command is qualified'
+fi
 
 rm -f /tmp/vps-start-test.out
 exit "$fail"
