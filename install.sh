@@ -58,6 +58,7 @@ vps_start_recover_stale_ssh() {
 vps_start_arm_ssh_rollback() {
 	local id=$1 tx=$2 deadline
 	deadline=$(date -u -d '+10 minutes' '+%Y-%m-%d %H:%M:%S UTC') || return 1
+	echo "[SSH] 回滚期限：$deadline"
 	{
 		printf '%s\n' '#!/usr/bin/env bash' 'set -u'
 		printf '%s\n' 'state=/var/lib/vps-start' 'id=${1:?}' 'tx="$state/$id"'
@@ -75,7 +76,11 @@ vps_start_arm_ssh_rollback() {
 	printf '[Unit]\nDescription=VPS Start SSH recovery %s\n[Service]\nType=oneshot\nExecStart=/bin/bash %s/rollback.sh %s\n' "$id" "$tx" "$id" >"/etc/systemd/system/vps-start-$id.service" || return 1
 	printf '[Unit]\nDescription=VPS Start SSH recovery deadline %s\n[Timer]\nOnCalendar=%s\nPersistent=true\nAccuracySec=1s\n[Install]\nWantedBy=timers.target\n' "$id" "$deadline" >"/etc/systemd/system/vps-start-$id.timer" || return 1
 	printf '%s\n' "$id" >"$VPS_START_STATE/pending" || return 1
-	if systemctl daemon-reload && systemctl enable --now "vps-start-$id.timer"; then
+	cp -p "/etc/systemd/system/vps-start-$id.timer" "$tx/timer.unit" || return 1
+	echo '[SSH] 加载回滚服务单元'
+	systemctl daemon-reload || { echo '[FAIL] systemd 加载回滚单元失败' >&2; return 1; }
+	echo '[SSH] 启动回滚计时器'
+	if systemctl enable --now "vps-start-$id.timer"; then
 		return 0
 	fi
 	"$tx/rollback.sh" "$id" >/dev/null 2>&1 || :
