@@ -250,11 +250,13 @@ echo -e "11. Linux系统内核参数优化${gl_huang}自动根据网络环境调
 echo "12. 命令行美化（科技 Lion 第 2 套配色）"
 echo "------------------------------------------------"
 [[ ${1:-} == --preview ]] && exit 0
-[[ $# == 0 || ( $# == 1 && ( $1 == --update-only || $1 == --dns-only ) ) ]] || exit 2
+[[ $# == 0 || ( $# == 1 && ( $1 == --update-only || $1 == --dns-only || $1 == --ssh-only ) ) ]] || exit 2
 [[ $EUID == 0 && $OSTYPE == linux* ]] || { echo '请在 Linux 上以 root 运行。' >&2; exit 1; }
 vps_start_lock || exit 1
 if [[ ${1:-} == --dns-only ]]; then
 	echo "仅执行第 8 步，更新并验证 DNS。"
+elif [[ ${1:-} == --ssh-only ]]; then
+	echo "仅执行第 4 步，处理 SSH 5522。"
 elif [[ ${1:-} == --update-only ]]; then
 	echo "仅执行第 1 步，更新软件源和系统，不修改 SSH 端口，不重启。"
 else
@@ -489,15 +491,19 @@ vps_ssh_verify() (
 	chmod 700 "$tx" || return 1
 	cp -p "$vs_config" "$tx/sshd_config" || return 1
 	printf '%s\n' "${SSH_CONNECTION:-}" >"$tx/connection"
-	vps_start_arm_ssh_rollback "$id" "$tx" || return 1
-	printf '\n# vps-start: temporary-old-port\nPort %s\n# vps-start: target-port\nPort 5522\n' "$old_port" >>"$vs_config" || return 1
-	vps_start_allow_tcp_5522 "$tx" || return 1
-	sshd -t || return 1
+	echo '[SSH] 安装超时回滚计时器'
+	vps_start_arm_ssh_rollback "$id" "$tx" || { echo '[FAIL] 回滚计时器安装失败' >&2; return 1; }
 	if systemctl is-active --quiet ssh.socket 2>/dev/null; then
 		: >"$tx/socket-was-active" || return 1
+		echo '[SSH] 按 Kejilion 逻辑准备 ssh.service'
 		kpanel_system_tuning_prepare_ssh_service || { echo '[FAIL] SSH socket 切换为服务模式失败，等待自动回滚' >&2; return 1; }
 	fi
-	vps_start_restart_ssh || return 1
+	echo '[SSH] 增加临时旧端口与 TCP 5522'
+	printf '\n# vps-start: temporary-old-port\nPort %s\n# vps-start: target-port\nPort 5522\n' "$old_port" >>"$vs_config" || return 1
+	vps_start_allow_tcp_5522 "$tx" || { echo '[FAIL] TCP 5522 防火墙检查失败' >&2; return 1; }
+	sshd -t || { echo '[FAIL] 双端口 SSH 配置语法无效' >&2; return 1; }
+	echo '[SSH] 按 Kejilion 逻辑重启 SSH 服务'
+	restart_ssh_port service || { echo '[FAIL] SSH 服务重启失败' >&2; return 1; }
 	if ! vps_ssh_ready; then
 		echo '[FAIL] 5522 未监听，等待回滚或保留当前会话排查' >&2
 		return 1
@@ -569,6 +575,10 @@ vps_filter_output() {
 {
 if [[ $vs_action == --dns-only ]]; then
 	kpanel_system_tuning_menu_item dns-auto 8 "自动优化DNS地址" || exit 1
+	exit 0
+fi
+if [[ $vs_action == --ssh-only ]]; then
+	vps_ssh_verify || exit 1
 	exit 0
 fi
 vs_reboot=0

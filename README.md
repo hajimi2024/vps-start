@@ -41,6 +41,14 @@ bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/in
 
 直接读取该文件的程序会绕过 systemd-resolved 的本地缓存和按接口选择 DNS 的机制。依赖 VPN 或内网分域解析的服务器请先评估影响。
 
+### 只测试 SSH 迁移
+
+`--ssh-only` 仅执行第 4 步，不重复系统更新和其他调优。命令会先启动超时回滚计时器，再按 Kejilion 的逻辑准备 SSH 服务、添加 5522 并检查监听；在新窗口执行提示的确认命令后才关闭旧端口。
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/baseline/v0.1.0-iteration/install.sh) --ssh-only
+```
+
 ### 只检查内核
 
 只读核对当前内核与已安装的目标内核。重启后可用这条命令确认新内核是否生效。
