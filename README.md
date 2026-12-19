@@ -49,6 +49,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/in
 bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/baseline/v0.1.0-iteration/install.sh) --ssh-only
 ```
 
+### 只检查 Fail2ban 的 SSH 端口
+
+`--fail2ban-only` 使用 Kejilion 的 SSH 防护安装逻辑，并把 `sshd` jail 的动作端口设为 5522，回读验证后才报告成功。
+
 ### 只检查内核
 
 只读核对当前内核与已安装的目标内核。重启后可用这条命令确认新内核是否生效。

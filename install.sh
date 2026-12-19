@@ -255,13 +255,15 @@ echo -e "11. Linux系统内核参数优化${gl_huang}自动根据网络环境调
 echo "12. 命令行美化（科技 Lion 第 2 套配色）"
 echo "------------------------------------------------"
 [[ ${1:-} == --preview ]] && exit 0
-[[ $# == 0 || ( $# == 1 && ( $1 == --update-only || $1 == --dns-only || $1 == --ssh-only ) ) ]] || exit 2
+[[ $# == 0 || ( $# == 1 && ( $1 == --update-only || $1 == --dns-only || $1 == --ssh-only || $1 == --fail2ban-only ) ) ]] || exit 2
 [[ $EUID == 0 && $OSTYPE == linux* ]] || { echo '请在 Linux 上以 root 运行。' >&2; exit 1; }
 vps_start_lock || exit 1
 if [[ ${1:-} == --dns-only ]]; then
 	echo "仅执行第 8 步，更新并验证 DNS。"
 elif [[ ${1:-} == --ssh-only ]]; then
 	echo "仅执行第 4 步，处理 SSH 5522。"
+elif [[ ${1:-} == --fail2ban-only ]]; then
+	echo "仅执行第 5 步，检查 Fail2ban 的 SSH 端口。"
 elif [[ ${1:-} == --update-only ]]; then
 	echo "仅执行第 1 步，更新软件源和系统，不修改 SSH 端口，不重启。"
 else
@@ -515,6 +517,20 @@ vps_ssh_verify() (
 	echo "       bash <(curl -fsSL $VPS_START_RAW_URL) --confirm-ssh $id"
 )
 
+vps_fail2ban_port() {
+	local file=/etc/fail2ban/jail.d/90-vps-start.local action port
+	[[ -f $file && ! -L $file ]] && grep -qxF '# managed by vps-start' "$file" || {
+		[[ ! -e $file && ! -L $file ]] || { echo '[FAIL] Fail2ban 配置文件已存在且不属于 VPS Start' >&2; return 1; }
+		printf '# managed by vps-start\n[sshd]\nport = 5522\n' >"$file" || return 1
+	}
+	/usr/bin/systemctl restart fail2ban.service || return 1
+	action=$(fail2ban-client get sshd actions | awk 'NR==2 {print $1}') || return 1
+	[[ -n $action ]] || return 1
+	port=$(fail2ban-client get sshd action "$action" port) || return 1
+	[[ $port == 5522 ]] || { echo "[FAIL] Fail2ban SSH 动作端口仍为 $port" >&2; return 1; }
+	echo '[OK] Fail2ban SSH jail 已保护 TCP 5522'
+}
+
 # 只过滤已知提示。保留原始颜色、异常文本及未知的 KPANEL 状态。
 vps_filter_output() {
 	local line plain pending='' shown=0 skipped=0 blank=0 sponsors=0 section= ansi=$'\033''\[[0-9;]*m'
@@ -584,6 +600,11 @@ if [[ $vs_action == --ssh-only ]]; then
 	vps_ssh_verify || exit 1
 	exit 0
 fi
+if [[ $vs_action == --fail2ban-only ]]; then
+	kpanel_system_tuning_menu_item ssh-defense 5 "启动fail2ban防御SSH暴力破解" || exit 1
+	vps_fail2ban_port || exit 1
+	exit 0
+fi
 vs_reboot=0
 [[ -t 1 && -n ${TERM:-} ]] && clear
 kpanel_system_tuning_menu_item system-update 1 "系统升级及依赖检查" || exit 1
@@ -595,6 +616,7 @@ kpanel_system_tuning_menu_item system-cleanup 2 "清理系统垃圾文件" || ex
 vps_swap || exit 1
 vps_ssh_verify || { echo -e "[${gl_hong}FAIL${gl_bai}] 4/12. SSH 5522 验证未通过，停止调优，请勿重启"; exit 1; }
 kpanel_system_tuning_menu_item ssh-defense 5 "启动fail2ban防御SSH暴力破解" || exit 1
+vps_fail2ban_port || exit 1
 cd ~ || exit 1
 f2b_status
 kpanel_system_tuning_menu_item bbr 6 "开启${gl_huang}BBR${gl_bai}加速" || exit 1
@@ -611,8 +633,10 @@ else
 fi
 vps_ssh_ready || { echo "[FAIL] SSH 5522 最终检查未通过，请保留当前连接，暂勿重启"; exit 1; }
 echo -e "${gl_lv}一条龙系统调优已完成${gl_bai}"
-echo "请在新窗口登录 5522 后，按上方提示执行 --confirm-ssh；确认前旧 SSH 端口仍保留。"
-if [[ -f /run/reboot-required || $vs_reboot == 1 ]]; then echo "请在确认 SSH 后再重启服务器。"; fi
+if [[ -f $VPS_START_STATE/pending ]]; then
+	echo "请在新窗口登录 5522 后，按上方提示执行 --confirm-ssh；确认前旧 SSH 端口仍保留。"
+fi
+if [[ -f /run/reboot-required || $vs_reboot == 1 ]]; then echo "如需重启，请先确认 SSH 5522 可以登录。"; fi
 } </dev/null 2>&1 | vps_filter_output
 vs_result=("${PIPESTATUS[@]}")
 if (( vs_result[0] != 0 )); then exit "${vs_result[0]}"; fi
