@@ -2,9 +2,9 @@
 # vps-start · 改自 https://github.com/kejilion/sh 的 13 → 66（v4.5.24）
 # 上游用户许可协议 https://blog.kejilion.pro/user-license-agreement/
 # bash install.sh --preview 仅显示菜单，不联网、不执行调优。
-VPS_START_VERSION='v0.4'
+VPS_START_VERSION='v0.4.1'
 VPS_START_BASE_COMMIT='fc1c71a'
-VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4/install.sh'
+VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.1/install.sh'
 VPS_START_STATE='/var/lib/vps-start'
 VPS_START_LOG='/var/log/vps-start'
 gl_hong='\033[31m'
@@ -25,6 +25,11 @@ vps_start_lock() {
 
 vps_start_restart_ssh() {
 	systemctl restart ssh.service 2>/dev/null || systemctl restart sshd.service
+}
+
+vps_start_ensure_sshd_runtime_dir() {
+	[[ ! -L /run/sshd ]] || { echo '[FAIL] /run/sshd 是符号链接' >&2; return 1; }
+	mkdir -p /run/sshd && chown root:root /run/sshd && chmod 0755 /run/sshd
 }
 
 vps_start_ssh_session_publickey() {
@@ -66,6 +71,7 @@ vps_start_arm_ssh_rollback() {
 		printf '%s\n' 'state=/var/lib/vps-start' 'id=${1:?}' 'tx="$state/$id"'
 		printf '%s\n' '[[ -f "$state/pending" && $(cat "$state/pending") == "$id" ]] || exit 0'
 		printf '%s\n' '[[ -f "$tx/sshd_config" ]] && cp -p "$tx/sshd_config" /etc/ssh/sshd_config'
+		printf '%s\n' '[[ ! -L /run/sshd ]] && mkdir -p /run/sshd && chown root:root /run/sshd && chmod 0755 /run/sshd || exit 1'
 		printf '%s\n' 'if [[ -f "$tx/ufw-added" ]] && command -v ufw >/dev/null; then ufw --force delete allow 5522/tcp >/dev/null 2>&1 || :; fi'
 		printf '%s\n' 'if [[ -f "$tx/firewalld-added" ]] && command -v firewall-cmd >/dev/null; then firewall-cmd --quiet --permanent --remove-port=5522/tcp || :; firewall-cmd --quiet --reload || :; fi'
 		printf '%s\n' 'if sshd -t; then'
@@ -128,6 +134,7 @@ vps_start_confirm_ssh() {
 	else
 		echo '[SKIP] 未确认当前新会话使用公钥认证，保留密码登录'
 	fi
+	vps_start_ensure_sshd_runtime_dir || return 1
 	sshd -t || return 1
 	vps_start_restart_ssh || return 1
 	vps_ssh_ready || { echo '[FAIL] SSH 5522 确认后未正常监听，等待自动回滚' >&2; return 1; }
@@ -483,16 +490,8 @@ vps_ssh_verify() (
 	if ! kpanel_system_tuning_ssh_server_ready; then
 		kpanel_system_tuning_ensure_ssh_server || return 1
 	fi
-	# /run 是临时文件系统。先准备特权分离目录，再运行 sshd -t/-T。
-	if [[ -L /run/sshd ]]; then
-		echo "[FAIL] /run/sshd 是符号链接，请检查 SSH 运行目录"
-		return 1
-	fi
-	if [[ ! -d /run/sshd ]]; then
-		mkdir -p /run/sshd || return 1
-		chown root:root /run/sshd || return 1
-		chmod 0755 /run/sshd || return 1
-	fi
+	# /run 是临时文件系统；切换 ssh.socket 后也可能重新清理此目录。
+	vps_start_ensure_sshd_runtime_dir || return 1
 	vps_start_recover_stale_ssh || return 1
 	sshd -t || return 1
 	ports=$(sshd -T | awk '$1=="port" {print $2}' | sort -nu)
@@ -522,6 +521,7 @@ vps_ssh_verify() (
 		echo '[SSH] 按 Kejilion 逻辑准备 ssh.service'
 		kpanel_system_tuning_prepare_ssh_service || { echo '[FAIL] SSH socket 切换为服务模式失败，等待自动回滚' >&2; return 1; }
 	fi
+	vps_start_ensure_sshd_runtime_dir || return 1
 	echo '[SSH] 增加临时旧端口与 TCP 5522'
 	printf '\n# vps-start: temporary-old-port\nPort %s\n# vps-start: target-port\nPort 5522\n' "$old_port" >>"$vs_config" || return 1
 	vps_start_allow_tcp_5522 "$tx" || { echo '[FAIL] TCP 5522 防火墙检查失败' >&2; return 1; }
