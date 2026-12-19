@@ -45,6 +45,20 @@ vps_start_root_key_available() {
 	ssh-keygen -lf /root/.ssh/authorized_keys >/dev/null 2>&1
 }
 
+vps_start_recover_stale_ssh() {
+	local id tx
+	[[ -f "$VPS_START_STATE/pending" ]] || return 0
+	id=$(cat "$VPS_START_STATE/pending" 2>/dev/null) || return 0
+	[[ $id =~ ^[0-9]{8}T[0-9]{6}-[0-9]+$ ]] || return 0
+	tx="$VPS_START_STATE/$id"
+	if [[ -f "$tx/sshd_config" ]] && grep -q '# vps-start: ' /etc/ssh/sshd_config 2>/dev/null; then
+		cp -p "$tx/sshd_config" /etc/ssh/sshd_config || return 1
+		rm -f "$VPS_START_STATE/pending" "/etc/systemd/system/vps-start-$id.timer" "/etc/systemd/system/vps-start-$id.service"
+		systemctl daemon-reload >/dev/null 2>&1 || :
+		echo "[WARN] 已恢复上次未完成的 SSH 事务：$id"
+	fi
+}
+
 vps_start_arm_ssh_rollback() {
 	local id=$1 tx=$2 deadline
 	deadline=$(date -u -d '+10 minutes' '+%Y-%m-%d %H:%M:%S UTC') || return 1
@@ -99,7 +113,7 @@ vps_start_confirm_ssh() {
 	read -r peer sport addr port <<<"${SSH_CONNECTION:-}"
 	[[ $port == 5522 ]] || { echo '[FAIL] 请从新的 5522 SSH 会话运行确认命令' >&2; return 1; }
 	[[ "${SSH_CONNECTION:-}" != "$(cat "$tx/connection")" ]] || { echo '[FAIL] 需要新的 SSH 会话' >&2; return 1; }
-	sed -i '/# vps-start: temporary-old-port/d' /etc/ssh/sshd_config || return 1
+	sed -i '/# vps-start: temporary-old-port/{N;d;}' /etc/ssh/sshd_config || return 1
 	if vps_start_ssh_session_publickey && vps_start_root_key_available; then
 		if ! grep -q '# vps-start: root-key-only' /etc/ssh/sshd_config; then
 			printf '\n# vps-start: root-key-only\nMatch User root\n    PermitRootLogin prohibit-password\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\n' >>/etc/ssh/sshd_config || return 1
@@ -455,6 +469,7 @@ vps_ssh_verify() (
 		chown root:root /run/sshd || return 1
 		chmod 0755 /run/sshd || return 1
 	fi
+	vps_start_recover_stale_ssh || return 1
 	sshd -t || return 1
 	ports=$(sshd -T | awk '$1=="port" {print $2}' | sort -nu)
 	if [[ $ports == 5522 ]] && vps_ssh_ready; then
@@ -477,12 +492,7 @@ vps_ssh_verify() (
 	cp -p "$vs_config" "$tx/sshd_config" || return 1
 	printf '%s\n' "${SSH_CONNECTION:-}" >"$tx/connection"
 	vps_start_arm_ssh_rollback "$id" "$tx" || return 1
-	if grep -Eq "^[[:space:]]*Port[[:space:]]+$old_port([[:space:]]|$)" "$vs_config"; then
-		sed -i "0,/^[[:space:]]*Port[[:space:]]+$old_port([[:space:]]|$)/s//Port $old_port # vps-start: temporary-old-port/" "$vs_config" || return 1
-	else
-		printf '\nPort %s # vps-start: temporary-old-port\n' "$old_port" >>"$vs_config" || return 1
-	fi
-	printf 'Port 5522 # vps-start: target-port\n' >>"$vs_config" || return 1
+	printf '\n# vps-start: temporary-old-port\nPort %s\n# vps-start: target-port\nPort 5522\n' "$old_port" >>"$vs_config" || return 1
 	vps_start_allow_tcp_5522 "$tx" || return 1
 	sshd -t || return 1
 	vps_start_restart_ssh || return 1
