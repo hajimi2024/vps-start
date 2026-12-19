@@ -498,7 +498,7 @@ vps_ssh_verify() (
 	printf '%s\n' "${SSH_CONNECTION:-}" >"$tx/connection"
 	echo '[SSH] 安装超时回滚计时器'
 	vps_start_arm_ssh_rollback "$id" "$tx" || { echo '[FAIL] 回滚计时器安装失败' >&2; return 1; }
-	if systemctl is-active --quiet ssh.socket 2>/dev/null; then
+	if /usr/bin/systemctl is-active --quiet ssh.socket 2>/dev/null; then
 		: >"$tx/socket-was-active" || return 1
 		echo '[SSH] 按 Kejilion 逻辑准备 ssh.service'
 		kpanel_system_tuning_prepare_ssh_service || { echo '[FAIL] SSH socket 切换为服务模式失败，等待自动回滚' >&2; return 1; }
