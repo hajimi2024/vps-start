@@ -76,6 +76,35 @@ bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/in
 3. 确认命令会关闭旧端口；若 10 分钟内没有确认，systemd 定时器自动恢复原 SSH 配置。
 4. 当前新会话确认为 root 公钥登录且 `/root/.ssh/authorized_keys` 有效时，才会关闭 root 密码登录；否则只关闭旧端口并保留密码认证。
 
+## 全新 VPS 实测流程（v0.3）
+
+1. 在服务商后台预先配置 SSH 公钥，放行 TCP 22 和 5522；用初始端口登录，运行 `sshd -T | grep '^port '` 确认当前端口。
+2. 核对版本并执行完整调优：
+
+   ```bash
+   bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh) --version
+   bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh)
+   ```
+
+3. 保留旧 SSH 窗口，在新窗口登录 5522，**在这个新窗口**执行脚本提示的 `--confirm-ssh` 命令。若需从服务器读取操作编号，可执行：
+
+   ```bash
+   bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh) --confirm-ssh "$(cat /var/lib/vps-start/pending)"
+   ```
+
+   应在 10 分钟内确认；超时会自动恢复原 SSH 配置。确认后分别测试 5522 可登录、旧端口不可登录，再关闭服务商防火墙的旧端口放行规则。
+
+4. 重启前先用 `docker ps` 检查是否已有运行中的容器。重启后重新登录 5522，并检查：
+
+   ```bash
+   sshd -T | grep '^port '
+   fail2ban-client get sshd action nftables port
+   docker compose version
+   uname -r
+   ```
+
+   SSH 和 Fail2ban 应都显示 5522。再用 Kejilion 系统信息及 Docker 管理菜单核对 BBR、DNS 与 Docker 环境。网站部署后再检查 80、443 的连通性及实际网页、证书。
+
 ## 完整流程
 
 | 步骤 | 操作 |
