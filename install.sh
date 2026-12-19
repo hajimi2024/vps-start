@@ -2,15 +2,16 @@
 # vps-start · 改自 https://github.com/kejilion/sh 的 13 → 66（v4.5.24）
 # 上游用户许可协议 https://blog.kejilion.pro/user-license-agreement/
 # bash install.sh --preview 仅显示菜单，不联网、不执行调优。
-VPS_START_VERSION='v0.3'
+VPS_START_VERSION='v0.4'
 VPS_START_BASE_COMMIT='fc1c71a'
-VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh'
+VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4/install.sh'
 VPS_START_STATE='/var/lib/vps-start'
 VPS_START_LOG='/var/log/vps-start'
 gl_hong='\033[31m'
 gl_lv='\033[32m'
 gl_huang='\033[33m'
 gl_bai='\033[0m'
+gl_qing='\033[1;36m'
 
 vps_start_fail() { echo "[FAIL] $*" >&2; return 1; }
 
@@ -58,6 +59,7 @@ vps_start_recover_stale_ssh() {
 vps_start_arm_ssh_rollback() {
 	local id=$1 tx=$2 deadline
 	deadline=$(date -u -d '+10 minutes' '+%Y-%m-%d %H:%M:%S UTC') || return 1
+	date -u -d "$deadline" +%s >"$tx/deadline-epoch" || return 1
 	echo "[SSH] 回滚期限：$deadline"
 	{
 		printf '%s\n' '#!/usr/bin/env bash' 'set -u'
@@ -109,13 +111,14 @@ vps_start_allow_tcp_5522() {
 }
 
 vps_start_confirm_ssh() {
-	local id=$1 tx="$VPS_START_STATE/$1" peer sport addr port
+	local id=$1 tx="$VPS_START_STATE/$1" peer sport addr port old_port
 	[[ $id =~ ^[0-9]{8}T[0-9]{6}-[0-9]+$ ]] || { echo '[FAIL] 无效的 SSH 操作编号' >&2; return 1; }
 	[[ -f "$VPS_START_STATE/pending" && $(cat "$VPS_START_STATE/pending") == "$id" ]] || return 1
 	[[ -d $tx && -f "$tx/connection" && -f "$tx/sshd_config" ]] || return 1
 	read -r peer sport addr port <<<"${SSH_CONNECTION:-}"
 	[[ $port == 5522 ]] || { echo '[FAIL] 请从新的 5522 SSH 会话运行确认命令' >&2; return 1; }
 	[[ "${SSH_CONNECTION:-}" != "$(cat "$tx/connection")" ]] || { echo '[FAIL] 需要新的 SSH 会话' >&2; return 1; }
+	old_port=$(awk '$0=="# vps-start: temporary-old-port" {getline; print $2}' /etc/ssh/sshd_config)
 	sed -i '/# vps-start: temporary-old-port/{N;d;}' /etc/ssh/sshd_config || return 1
 	if vps_start_ssh_session_publickey && vps_start_root_key_available; then
 		if ! grep -q '# vps-start: root-key-only' /etc/ssh/sshd_config; then
@@ -127,9 +130,33 @@ vps_start_confirm_ssh() {
 	fi
 	sshd -t || return 1
 	vps_start_restart_ssh || return 1
+	vps_ssh_ready || { echo '[FAIL] SSH 5522 确认后未正常监听，等待自动回滚' >&2; return 1; }
+	if [[ -n $old_port && $old_port != 5522 ]] && sshd -T | grep -qx "port $old_port"; then
+		echo "[FAIL] SSH 旧端口 $old_port 仍在有效配置中，等待自动回滚" >&2
+		return 1
+	fi
 	rm -f "$VPS_START_STATE/pending" "/etc/systemd/system/vps-start-$id.timer" "/etc/systemd/system/vps-start-$id.service"
 	systemctl daemon-reload
 	echo "[OK] SSH 5522 已确认，旧端口已关闭，操作编号 $id"
+	[[ -n $old_port ]] && echo "[CLOSE] SSH $old_port"
+	echo '最终检查（可复制执行）：'
+	printf '%b%s%b\n' "$gl_qing" 'sshd -T -C "user=root,host=$(hostname),addr=${SSH_CONNECTION%% *}" | grep -E '\''^(port|permitrootlogin|passwordauthentication|kbdinteractiveauthentication) '\''; fail2ban-client get sshd action nftables port' "$gl_bai"
+	if [[ ! -f $tx/full-run-ok ]]; then
+		echo '[WARN] 一条龙流程尚未确认完成，本次不提示重启；请等待原窗口结束并检查结果。'
+		return 0
+	fi
+	if [[ ! -r /dev/tty ]]; then
+		echo '[WARN] 当前没有交互终端，未重启；需要时请手动运行 reboot。'
+		return 0
+	fi
+	local answer
+	read -r -p '现在重启 VPS？[y/n]（y 或回车确认，其他输入取消）：' answer </dev/tty || { echo '[SKIP] 已取消重启'; return 0; }
+	if [[ -z $answer || $answer == y ]]; then
+		echo '[OK] 正在重启 VPS'
+		systemctl reboot || { echo '[FAIL] 重启命令执行失败' >&2; return 1; }
+	else
+		echo '[SKIP] 已取消重启'
+	fi
 }
 
 vps_kernel_check() {
@@ -629,9 +656,27 @@ else
 	echo -e "[${gl_huang}WARN${gl_bai}] 12/12. 命令行美化未完成，请检查 root 的 Bash 启动文件"
 fi
 vps_ssh_ready || { echo "[FAIL] SSH 5522 最终检查未通过，请保留当前连接，暂勿重启"; exit 1; }
+if [[ -f $VPS_START_STATE/pending ]]; then
+	id=$(cat "$VPS_START_STATE/pending")
+	: >"$VPS_START_STATE/$id/full-run-ok" || { echo '[FAIL] 无法记录一条龙流程完成状态，暂勿重启'; exit 1; }
+fi
 echo -e "${gl_lv}一条龙系统调优已完成${gl_bai}"
 if [[ -f $VPS_START_STATE/pending ]]; then
-	echo "请在新窗口登录 5522 后，按上方提示执行 --confirm-ssh；确认前旧 SSH 端口仍保留。"
+	id=$(cat "$VPS_START_STATE/pending")
+	if [[ -r $VPS_START_STATE/$id/deadline-epoch ]]; then
+		deadline_epoch=$(cat "$VPS_START_STATE/$id/deadline-epoch")
+		remaining=$((deadline_epoch - $(date -u +%s)))
+		if (( remaining > 0 )); then
+			printf '请保留旧窗口，在剩余 %d 分 %d 秒内用 5522 新开 SSH 连接，并在新窗口执行：\n' "$((remaining / 60))" "$((remaining % 60))"
+			printf '%b%s%b\n' "$gl_qing" "bash <(curl -fsSL $VPS_START_RAW_URL) --confirm-ssh \"\$(cat $VPS_START_STATE/pending)\"" "$gl_bai"
+		else
+			echo '[WARN] SSH 确认期限已过，请先检查当前 SSH 端口及回滚状态，暂勿重启。'
+		fi
+	else
+		echo '[WARN] 无法读取 SSH 确认期限，请保留当前连接，暂勿重启。'
+	fi
+else
+	echo '[OK] 当前没有待确认的 SSH 端口迁移。'
 fi
 if [[ -f /run/reboot-required || $vs_reboot == 1 ]]; then echo "如需重启，请先确认 SSH 5522 可以登录。"; fi
 } </dev/null 2>&1 | vps_filter_output

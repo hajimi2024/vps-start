@@ -1,26 +1,40 @@
 # vps-start
 
-当前版本：`v0.3`（基线提交 `fc1c71a`，Kejilion v4.5.24）。本分支保留固定版本的 Kejilion 一条龙调优，并在调用边界增加 SSH、Swap、日志和恢复保护。
+当前开发版本：`v0.4`（基线提交 `fc1c71a`，Kejilion v4.5.24）。本分支保留固定版本的 Kejilion 一条龙调优，并在调用边界增加 SSH、Swap、日志和恢复保护。
 
 适用于新装 Ubuntu 或 Debian 的 VPS。用 root 登录后，在 Bash 终端中复制命令即可运行，无需手动上传文件。需要安装 `curl`，并能访问 GitHub。
 
 ## 一键运行
 
-1. **准备**：在服务商后台配置 SSH 公钥，放行 TCP 22 和 5522；用初始端口登录 VPS。
+1. **准备**：在服务商后台配置 SSH 公钥，放行 TCP 22 和 5522；用初始端口登录 VPS。确认当前是 root，且能运行 `curl`。
 2. **运行**：在 SSH 窗口执行一次：
 
    ```bash
-   bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh)
+   bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4/install.sh)
    ```
 
-3. **确认新端口**：如果本次从 22 迁移到 5522，保留原窗口，用 Termius 新开 **5522** 连接，并在**新窗口**执行下面这条固定命令：
+   等待“一条龙系统调优已完成”；若出现 `[FAIL]`，保留当前 SSH 窗口，不要重启。
+
+3. **确认新端口**：如果本次从 22 迁移到 5522，流程结束时会显示实际剩余时间和青色确认命令。保留原窗口，用 Termius 新开 **5522** 连接，并在**新窗口**执行：
 
    ```bash
-   bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh) --confirm-ssh "$(cat /var/lib/vps-start/pending)"
+   bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4/install.sh) --confirm-ssh "$(cat /var/lib/vps-start/pending)"
    ```
 
-   命令会自动读取本次操作编号，不用手填。看到 `[OK] SSH 5522 已确认，旧端口已关闭` 才算成功。请在 **10 分钟内**完成，否则脚本会恢复原 SSH 配置。若运行前 SSH 已是 5522，本次没有待确认操作，跳过这一步。
-4. **重启验收**：确认 5522 能重新登录、旧端口不能登录后，手动重启 VPS；重启后再用 5522 登录，查看 Kejilion 系统信息，确认内核、`bbr fq` 和 DNS 生效。
+   命令会自动读取本次操作编号，不用手填。看到 `[OK] SSH 5522 已确认` 和 `[CLOSE] SSH 22` 才算成功；下方会打印可复制的最终检查命令。看到 `[FAIL]` 就保留旧窗口，不要重启。**10 分钟从第 4 步启动回滚计时器时开始计算**；超时会恢复原 SSH 配置。若运行前 SSH 已是 5522，本次没有待确认操作，跳过这一步。
+4. **重启验收**：确认命令会询问 `现在重启 VPS？[y/n]`。输入 `y` 或直接回车会重启，其他输入取消。选重启前，先确认没有需要持续运行的容器；若确认过早，脚本不会提供重启选项。重启后重新登录 5522，运行以下检查；无需安装 Kejilion 的 `k` 命令。
+
+   ```bash
+   echo "$SSH_CONNECTION"
+   sshd -T -C user=root,host=localhost,addr=127.0.0.1 | grep -E '^(port|permitrootlogin|passwordauthentication|kbdinteractiveauthentication) '
+   fail2ban-client get sshd action nftables port
+   uname -r
+   sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc
+   cat /etc/resolv.conf
+   docker compose version
+   ```
+
+   预期：连接端口、SSH 和 Fail2ban 端口均为 `5522`；root 密码认证为 `no`（密钥登录成功时）；拥塞算法为 `bbr`、队列为 `fq`；DNS 为 `1.1.1.1`、`8.8.8.8`；Docker Compose 显示版本。内核版本以重启后的 `uname -r` 为准。
 
 ## 完整流程
 
@@ -41,7 +55,7 @@
 
 ## 使用边界
 
-- **版本识别**：`bash install.sh --version` 会显示 VPS Start 版本、基线提交和 Kejilion 版本。
+- **版本识别**：运行脚本时会显示 VPS Start 版本、基线提交和 Kejilion 版本。
 - **SSH 恢复**：迁移事务保存在 `/var/lib/vps-start`，运行日志保存在 `/var/log/vps-start`；脚本不删除 `sshd_config.d` 或 `ssh_config.d`。
 - **Ubuntu SSH socket**：若 `ssh.socket` 正在接管监听，迁移时会使用 Kejilion 的服务切换函数启用 `ssh.service`；超时回滚会恢复原来的 socket 启动方式。
 - **重复执行**：全局锁阻止并发运行；已有服务器会跳过已有 Swap，SSH 已是 5522 且监听正常时不重复迁移。DNS、时区和网络参数仍由固定 Kejilion 逻辑管理。
