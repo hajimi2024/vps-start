@@ -78,9 +78,9 @@ vps_start_arm_ssh_rollback() {
 	printf '%s\n' "$id" >"$VPS_START_STATE/pending" || return 1
 	cp -p "/etc/systemd/system/vps-start-$id.timer" "$tx/timer.unit" || return 1
 	echo '[SSH] 加载回滚服务单元'
-	systemctl daemon-reload || { echo '[FAIL] systemd 加载回滚单元失败' >&2; return 1; }
+	/usr/bin/systemctl daemon-reload || { echo '[FAIL] systemd 加载回滚单元失败' >&2; return 1; }
 	echo '[SSH] 启动回滚计时器'
-	if systemctl enable --now "vps-start-$id.timer"; then
+	if /usr/bin/systemctl enable --now "vps-start-$id.timer"; then
 		return 0
 	fi
 	"$tx/rollback.sh" "$id" >/dev/null 2>&1 || :
