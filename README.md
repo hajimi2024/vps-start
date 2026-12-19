@@ -1,17 +1,21 @@
 # vps-start
 
+当前基线：`v0.1.0-baseline`（基于 `fc1c71a`，Kejilion v4.5.24）。本分支保留固定版本的 Kejilion 一条龙调优，并在调用边界增加 SSH、Swap、日志和恢复保护。
+
 适用于新装 Ubuntu 或 Debian 的 VPS。用 root 登录后，在 Bash 终端中复制命令即可运行，无需手动上传文件。需要安装 `curl`，并能访问 GitHub。
 
 ## 一键运行
 
 > [!WARNING]
-> 完整运行无需确认，会把 SSH 端口改为 **TCP 5522**。先在服务商防火墙或安全组中允许你的管理 IP 访问该端口，确认能使用网页控制台救援。请保留当前 SSH 窗口。
+> 完整运行会先增加 **TCP 5522**，旧端口暂时保留。请在服务商防火墙或安全组中允许你的管理 IP 访问该端口，并保留旧 SSH 窗口和网页控制台救援入口。
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh)
 ```
 
 这条命令每次都会下载并执行 `main` 分支当前的 [install.sh](./install.sh)。脚本不会自动重启。第一次使用建议先预览。
+
+如需固定本基线测试，应改为下载对应分支或提交，不要直接使用会持续变化的 `main`。
 
 ### 只预览菜单
 
@@ -58,8 +62,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/in
 ## 运行后如何登录
 
 1. 保留原窗口，在 Termius 新建连接，沿用原 IP、用户名和登录凭据，将端口填为 `5522`。
-2. 确认新窗口能进入命令行，再关闭旧窗口。脚本只能检查本机监听，无法确认外部网络是否放行。
-3. 如果连接失败，保留旧窗口，不要重启。先检查服务商防火墙、系统防火墙和 SSH 监听状态。
+2. 新窗口进入命令行后，在该窗口执行脚本输出的完整 `curl ... --confirm-ssh <操作编号>` 命令（不要直接输入不存在的 `install.sh` 文件）。
+3. 确认命令会关闭旧端口；若 10 分钟内没有确认，systemd 定时器自动恢复原 SSH 配置。
+4. 当前新会话确认为 root 公钥登录且 `/root/.ssh/authorized_keys` 有效时，才会关闭 root 密码登录；否则只关闭旧端口并保留密码认证。
 
 ## 完整流程
 
@@ -80,8 +85,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/in
 
 ## 使用边界
 
-- **当前发布版**只处理 SSH 端口和监听检查，不包含自动禁用 SSH 密码登录的功能，也不支持 `--key-only`。
-- **重复执行**会从头开始，不支持断点续跑。已有服务器的 SSH 端口、DNS、时区和网络参数可能被改写。已有业务请先备份，并在测试环境验证。
+- **版本识别**：`bash install.sh --version` 会显示 VPS Start 版本、基线提交和 Kejilion 版本。
+- **SSH 恢复**：迁移事务保存在 `/var/lib/vps-start`，运行日志保存在 `/var/log/vps-start`；脚本不删除 `sshd_config.d` 或 `ssh_config.d`。
+- **重复执行**：全局锁阻止并发运行；已有服务器会跳过已有 Swap，SSH 已是 5522 且监听正常时不重复迁移。DNS、时区和网络参数仍由固定 Kejilion 逻辑管理。
+- **防火墙**：只在检测到活动 UFW 或 firewalld 时尝试增加 TCP 5522；没有本机防火墙时提醒你配置云防火墙，不自动开放其他端口。
 - **每次在线运行**。上面的命令通过 Bash 进程替换执行，不在 VPS 上保存 `install.sh`。运行时会生成临时文件，并在正常退出时清理上游主脚本。系统配置和已安装的软件会保留。
 - 脚本不部署 WordPress，不切换 LDNMP 优化模式。完整流程尚未完成实机验证。
 

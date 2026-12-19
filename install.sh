@@ -2,10 +2,116 @@
 # vps-start · 改自 https://github.com/kejilion/sh 的 13 → 66（v4.5.24）
 # 上游用户许可协议 https://blog.kejilion.pro/user-license-agreement/
 # bash install.sh --preview 仅显示菜单，不联网、不执行调优。
+VPS_START_VERSION='v0.1.0-baseline'
+VPS_START_BASE_COMMIT='fc1c71a'
+VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/baseline/v0.1.0-iteration/install.sh'
+VPS_START_STATE='/var/lib/vps-start'
+VPS_START_LOG='/var/log/vps-start'
 gl_hong='\033[31m'
 gl_lv='\033[32m'
 gl_huang='\033[33m'
 gl_bai='\033[0m'
+
+vps_start_fail() { echo "[FAIL] $*" >&2; return 1; }
+
+vps_start_lock() {
+	install -d -m 700 "$VPS_START_STATE" "$VPS_START_LOG" || return 1
+	exec 9>"$VPS_START_STATE/run.lock" || return 1
+	flock -n 9 || { echo '[FAIL] 已有 VPS Start 任务正在运行' >&2; return 1; }
+	exec > >(tee -a "$VPS_START_LOG/$(date -u +%Y%m%dT%H%M%S)-$$.log") 2>&1
+}
+
+vps_start_restart_ssh() {
+	if systemctl is-active --quiet ssh.socket 2>/dev/null; then
+		systemctl daemon-reload && systemctl restart ssh.socket ssh.service
+	else
+		systemctl restart ssh.service 2>/dev/null || systemctl restart sshd.service
+	fi
+}
+
+vps_start_ssh_session_publickey() {
+	local peer sport addr port
+	read -r peer sport addr port <<<"${SSH_CONNECTION:-}"
+	[[ -n $peer && $sport =~ ^[0-9]+$ && -n $addr && $port =~ ^[0-9]+$ ]] || return 1
+	journalctl -b --no-pager -o cat 2>/dev/null |
+		awk -v ip="$peer" -v p="$sport" '
+		$1=="Accepted" && $2=="publickey" && $4=="root" && $6==ip && $8==p {found=1}
+		END {exit !found}'
+}
+
+vps_start_root_key_available() {
+	[[ -s /root/.ssh/authorized_keys ]] || return 1
+	ssh-keygen -lf /root/.ssh/authorized_keys >/dev/null 2>&1
+}
+
+vps_start_arm_ssh_rollback() {
+	local id=$1 tx=$2 deadline
+	deadline=$(date -u -d '+10 minutes' '+%Y-%m-%d %H:%M:%S UTC') || return 1
+	{
+		printf '%s\n' '#!/usr/bin/env bash' 'set -u'
+		printf '%s\n' 'state=/var/lib/vps-start' 'id=${1:?}' 'tx="$state/$id"'
+		printf '%s\n' '[[ -f "$state/pending" && $(cat "$state/pending") == "$id" ]] || exit 0'
+		printf '%s\n' '[[ -f "$tx/sshd_config" ]] && cp -p "$tx/sshd_config" /etc/ssh/sshd_config'
+		printf '%s\n' 'if [[ -f "$tx/ufw-added" ]] && command -v ufw >/dev/null; then ufw --force delete allow 5522/tcp >/dev/null 2>&1 || :; fi'
+		printf '%s\n' 'if [[ -f "$tx/firewalld-added" ]] && command -v firewall-cmd >/dev/null; then firewall-cmd --quiet --permanent --remove-port=5522/tcp || :; firewall-cmd --quiet --reload || :; fi'
+		printf '%s\n' 'sshd -t && (systemctl restart ssh.socket ssh.service 2>/dev/null || systemctl restart ssh.service || systemctl restart sshd.service)'
+		printf '%s\n' 'rm -f "$state/pending" "/etc/systemd/system/vps-start-$id.timer" "/etc/systemd/system/vps-start-$id.service"'
+		printf '%s\n' 'systemctl daemon-reload'
+	} >"$tx/rollback.sh" || return 1
+	chmod 700 "$tx/rollback.sh" || return 1
+	printf '[Unit]\nDescription=VPS Start SSH recovery %s\n[Service]\nType=oneshot\nExecStart=/bin/bash %s/rollback.sh %s\n' "$id" "$tx" "$id" >"/etc/systemd/system/vps-start-$id.service" || return 1
+	printf '[Unit]\nDescription=VPS Start SSH recovery deadline %s\n[Timer]\nOnCalendar=%s\nPersistent=true\nAccuracySec=1s\n[Install]\nWantedBy=timers.target\n' "$id" "$deadline" >"/etc/systemd/system/vps-start-$id.timer" || return 1
+	printf '%s\n' "$id" >"$VPS_START_STATE/pending" || return 1
+	if systemctl daemon-reload && systemctl enable --now "vps-start-$id.timer"; then
+		return 0
+	fi
+	"$tx/rollback.sh" "$id" >/dev/null 2>&1 || :
+	return 1
+}
+
+vps_start_allow_tcp_5522() {
+	local tx=$1
+	if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+		if ! ufw status 2>/dev/null | grep -Eq '(^|[[:space:]])5522/tcp([[:space:]]|$)'; then
+			ufw allow 5522/tcp >/dev/null || return 1
+			: >"$tx/ufw-added"
+		fi
+		return 0
+	fi
+	if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+		if ! firewall-cmd --quiet --query-port=5522/tcp; then
+			firewall-cmd --quiet --permanent --add-port=5522/tcp || return 1
+			firewall-cmd --quiet --add-port=5522/tcp || return 1
+			firewall-cmd --quiet --reload || return 1
+			: >"$tx/firewalld-added"
+		fi
+		return 0
+	fi
+	echo '[WARN] 未检测到本机防火墙，请在云防火墙放行 TCP 5522；不自动开放其他端口'
+}
+
+vps_start_confirm_ssh() {
+	local id=$1 tx="$VPS_START_STATE/$1" peer sport addr port
+	[[ -f "$VPS_START_STATE/pending" && $(cat "$VPS_START_STATE/pending") == "$id" ]] || return 1
+	[[ -d $tx && -f "$tx/connection" && -f "$tx/sshd_config" ]] || return 1
+	read -r peer sport addr port <<<"${SSH_CONNECTION:-}"
+	[[ $port == 5522 ]] || { echo '[FAIL] 请从新的 5522 SSH 会话运行确认命令' >&2; return 1; }
+	[[ "${SSH_CONNECTION:-}" != "$(cat "$tx/connection")" ]] || { echo '[FAIL] 需要新的 SSH 会话' >&2; return 1; }
+	sed -i '/# vps-start: temporary-old-port/d' /etc/ssh/sshd_config || return 1
+	if vps_start_ssh_session_publickey && vps_start_root_key_available; then
+		if ! grep -q '# vps-start: root-key-only' /etc/ssh/sshd_config; then
+			printf '\n# vps-start: root-key-only\nMatch User root\n    PermitRootLogin prohibit-password\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\n' >>/etc/ssh/sshd_config || return 1
+		fi
+		echo '[OK] 当前新会话使用公钥认证，已准备关闭 root 密码登录'
+	else
+		echo '[SKIP] 未确认当前新会话使用公钥认证，保留密码登录'
+	fi
+	sshd -t || return 1
+	vps_start_restart_ssh || return 1
+	rm -f "$VPS_START_STATE/pending" "/etc/systemd/system/vps-start-$id.timer" "/etc/systemd/system/vps-start-$id.service"
+	systemctl daemon-reload
+	echo "[OK] SSH 5522 已确认，旧端口已关闭，操作编号 $id"
+}
 
 vps_kernel_check() {
 	local status os arch running metas meta installed deps policy candidate image target
@@ -68,6 +174,14 @@ vps_kernel_check() {
 }
 
 # 重启后可单独核对，不加载上游脚本，不更新软件源。
+if [[ $# == 1 && $1 == --version ]]; then
+	echo "VPS Start $VPS_START_VERSION (base $VPS_START_BASE_COMMIT, Kejilion v4.5.24)"
+	exit 0
+fi
+if [[ $# == 2 && $1 == --confirm-ssh ]]; then
+	vps_start_confirm_ssh "$2" || exit 1
+	exit 0
+fi
 if [[ $# == 1 && $1 == --check-kernel ]]; then
 	vs_reboot=0
 	vps_kernel_check --verbose || exit 1
@@ -106,6 +220,7 @@ fi
 
 echo "一条龙系统调优"
 echo "------------------------------------------------"
+echo "VPS Start ${VPS_START_VERSION}（基线 ${VPS_START_BASE_COMMIT}，Kejilion v4.5.24）"
 echo "将对以下内容进行操作与优化"
 echo "1. 优化更新源、检查并修复依赖、升级系统及核对内核"
 echo "2. 清理系统垃圾文件"
@@ -123,6 +238,7 @@ echo "------------------------------------------------"
 [[ ${1:-} == --preview ]] && exit 0
 [[ $# == 0 || ( $# == 1 && ( $1 == --update-only || $1 == --dns-only ) ) ]] || exit 2
 [[ $EUID == 0 && $OSTYPE == linux* ]] || { echo '请在 Linux 上以 root 运行。' >&2; exit 1; }
+vps_start_lock || exit 1
 if [[ ${1:-} == --dns-only ]]; then
 	echo "仅执行第 8 步，更新并验证 DNS。"
 elif [[ ${1:-} == --update-only ]]; then
@@ -278,7 +394,7 @@ vps_memory() {
 }
 
 vps_swap() {
-	local ram swap reason
+	local ram swap reason free_kb swapfile=/swapfile fstab_backup
 	if ! vps_memory || [[ ! $ram =~ ^[1-9][0-9]*$ || ! $swap =~ ^[0-9]+$ ]]; then
 		reason="无法读取内存信息"
 	elif (( ram >= 16777216 )); then
@@ -286,8 +402,28 @@ vps_swap() {
 	elif (( swap > 0 )) || [[ -e /swapfile || -L /swapfile ]] || grep -Eq '^[[:space:]]*[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap[[:space:]]' /etc/fstab; then
 		reason="保留已有 Swap 配置"
 	else
-		kpanel_system_tuning_menu_item swap-1g 3 "设置虚拟内存${gl_huang}1G${gl_bai}"
-		return $?
+		free_kb=$(df --output=avail / | awk 'NR==2 {print $1}')
+		if [[ ! $free_kb =~ ^[0-9]+$ ]] || (( free_kb < 1572864 )); then
+			reason="根分区可用空间不足 1.5 GiB"
+		else
+			fstab_backup="$VPS_START_STATE/fstab.$(date -u +%Y%m%dT%H%M%S).bak"
+			cp -p /etc/fstab "$fstab_backup" || return 1
+			if ! (set -e
+				fallocate -l 1G "$swapfile"
+				chmod 600 "$swapfile"
+				mkswap "$swapfile" >/dev/null
+				swapon "$swapfile"
+				grep -qF "$swapfile none swap sw 0 0 # vps-start" /etc/fstab || printf '%s\n' "$swapfile none swap sw 0 0 # vps-start" >>/etc/fstab
+				swapon --show=NAME | grep -qx "$swapfile"
+			); then
+				cp -p "$fstab_backup" /etc/fstab
+				swapoff "$swapfile" >/dev/null 2>&1 || :
+				rm -f -- "$swapfile"
+				return 1
+			fi
+			echo -e "[${gl_lv}OK${gl_bai}] 3/12. 已创建并启用 1G Swap（未触碰已有 Swap）"
+			return 0
+		fi
 	fi
 	echo "------------------------------------------------"
 	echo -e "[${gl_huang}SKIP${gl_bai}] 3/12. ${reason}，跳过虚拟内存配置"
@@ -301,8 +437,7 @@ vps_ssh_ready() {
 }
 
 vps_ssh_verify() (
-	# EXIT 回调在函数局部变量释放后执行，回退状态保存在这个独立子 shell 中。
-	vs_config=/etc/ssh/sshd_config vs_backup='' vs_mode=service
+	local vs_config=/etc/ssh/sshd_config old_port ports id tx
 	echo "------------------------------------------------"
 	# 已安装 OpenSSH 时保留当前 socket/service 启动方式。
 	if ! kpanel_system_tuning_ssh_server_ready; then
@@ -316,31 +451,42 @@ vps_ssh_verify() (
 	if [[ ! -d /run/sshd ]]; then
 		command install -d -o root -g root -m 0755 /run/sshd || return 1
 	fi
-	if ! vps_ssh_ready; then
-		[[ -f $vs_config && ! -L $vs_config ]] && sshd -t || return 1
-		if systemctl is-active --quiet ssh.socket 2>/dev/null; then vs_mode=socket; fi
-		vs_backup=$(mktemp /etc/ssh/vps-start.XXXXXXXX) || return 1
-		cp -p "$vs_config" "$vs_backup" || { rm -f -- "$vs_backup"; return 1; }
-		trap 'exit 1' HUP INT TERM
-		trap 'if ! cmp -s "$vs_backup" "$vs_config"; then
-			if ! cp -p "$vs_backup" "$vs_config" || ! sshd -t || ! restart_ssh_port "$vs_mode"; then
-				echo "[FAIL] SSH 配置恢复失败，请保留当前连接，备份在 $vs_backup" >&2
-				exit 1
-			fi
-			echo "[WARN] 已恢复原 SSH 配置，请确认原端口能登录。"
-		fi
-		rm -f -- "$vs_backup"' EXIT
-		KJ_SSH_PORT_NONINTERACTIVE=1 kpanel_ssh_port_noninteractive 5522 \
-			> >(sed '/^SSH 端口已修改为: 5522$/d; /^KPANEL_SSH_/d; /^请保留当前连接，确认安全组和防火墙放行后/d') || return 1
-	fi
-	vps_ssh_ready || return 1
-	trap - EXIT HUP INT TERM
-	if [[ -n $vs_backup ]]; then
-		rm -f -- "$vs_backup"
-		echo -e "[${gl_lv}OK${gl_bai}] 4/12. SSH端口号已改为：5522"
-	else
+	sshd -t || return 1
+	ports=$(sshd -T | awk '$1=="port" {print $2}' | sort -nu)
+	if [[ $ports == 5522 ]] && vps_ssh_ready; then
 		echo -e "[${gl_lv}OK${gl_bai}] 4/12. SSH端口号已是：5522"
+		return 0
 	fi
+	if [[ $(wc -l <<<"$ports") != 1 ]] || [[ ! $ports =~ ^[0-9]+$ ]]; then
+		echo '[FAIL] 检测到多个或无明确 SSH 端口，未自动迁移，请手动确认' >&2
+		return 1
+	fi
+	old_port=$ports
+	if grep -RIsqE '^[[:space:]]*Port[[:space:]]+' /etc/ssh/sshd_config.d 2>/dev/null; then
+		echo '[FAIL] sshd_config.d 中存在 Port 配置，未自动改写以避免冲突' >&2
+		return 1
+	fi
+	id=$(date -u +%Y%m%dT%H%M%S)-$$
+	tx="$VPS_START_STATE/$id"
+	install -d -m 700 "$tx" || return 1
+	cp -p "$vs_config" "$tx/sshd_config" || return 1
+	printf '%s\n' "${SSH_CONNECTION:-}" >"$tx/connection"
+	vps_start_arm_ssh_rollback "$id" "$tx" || return 1
+	if grep -Eq "^[[:space:]]*Port[[:space:]]+$old_port([[:space:]]|$)" "$vs_config"; then
+		sed -i "0,/^[[:space:]]*Port[[:space:]]+$old_port([[:space:]]|$)/s//Port $old_port # vps-start: temporary-old-port/" "$vs_config" || return 1
+	else
+		printf '\nPort %s # vps-start: temporary-old-port\n' "$old_port" >>"$vs_config" || return 1
+	fi
+	printf 'Port 5522 # vps-start: target-port\n' >>"$vs_config" || return 1
+	vps_start_allow_tcp_5522 "$tx" || return 1
+	sshd -t || return 1
+	vps_start_restart_ssh || return 1
+	if ! vps_ssh_ready; then
+		echo '[FAIL] 5522 未监听，等待回滚或保留当前会话排查' >&2
+		return 1
+	fi
+	echo "[WAIT] 已增加 SSH 5522，旧端口 $old_port 暂时保留。请从新窗口登录后运行："
+	echo "       bash <(curl -fsSL $VPS_START_RAW_URL) --confirm-ssh $id"
 )
 
 # 只过滤已知提示。保留原始颜色、异常文本及未知的 KPANEL 状态。
@@ -435,9 +581,8 @@ else
 fi
 vps_ssh_ready || { echo "[FAIL] SSH 5522 最终检查未通过，请保留当前连接，暂勿重启"; exit 1; }
 echo -e "${gl_lv}一条龙系统调优已完成${gl_bai}"
-if [[ -f /run/reboot-required || $vs_reboot == 1 ]]; then
-	echo "请在新窗口确认 SSH 5522 能登录。"
-fi
+echo "请在新窗口登录 5522 后，按上方提示执行 --confirm-ssh；确认前旧 SSH 端口仍保留。"
+if [[ -f /run/reboot-required || $vs_reboot == 1 ]]; then echo "请在确认 SSH 后再重启服务器。"; fi
 } </dev/null 2>&1 | vps_filter_output
 vs_result=("${PIPESTATUS[@]}")
 if (( vs_result[0] != 0 )); then exit "${vs_result[0]}"; fi
