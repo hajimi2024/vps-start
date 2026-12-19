@@ -1,6 +1,6 @@
 # vps-start
 
-当前版本：`v0.2`（基线提交 `fc1c71a`，Kejilion v4.5.24）。本分支保留固定版本的 Kejilion 一条龙调优，并在调用边界增加 SSH、Swap、日志和恢复保护。
+当前版本：`v0.3`（基线提交 `fc1c71a`，Kejilion v4.5.24）。本分支保留固定版本的 Kejilion 一条龙调优，并在调用边界增加 SSH、Swap、日志和恢复保护。
 
 适用于新装 Ubuntu 或 Debian 的 VPS。用 root 登录后，在 Bash 终端中复制命令即可运行，无需手动上传文件。需要安装 `curl`，并能访问 GitHub。
 
@@ -10,17 +10,15 @@
 > 完整运行会先增加 **TCP 5522**，旧端口暂时保留。请在服务商防火墙或安全组中允许你的管理 IP 访问该端口，并保留旧 SSH 窗口和网页控制台救援入口。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh)
 ```
 
-这条命令每次都会下载并执行 `main` 分支当前的 [install.sh](./install.sh)。脚本不会自动重启。第一次使用建议先预览。
-
-如需固定本基线测试，应改为下载对应分支或提交，不要直接使用会持续变化的 `main`。
+这条命令下载固定的 `v0.3` 标签版本。脚本不会自动重启。第一次使用建议先预览。
 
 ### 只预览菜单
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh) --preview
+bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh) --preview
 ```
 
 ### 只更新系统
@@ -28,25 +26,25 @@ bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/in
 执行第 1 步，可能更换软件源、修复依赖并升级软件包。不会执行 SSH 端口切换和后续调优。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh) --update-only
+bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh) --update-only
 ```
 
 ### 只更新 DNS
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh) --dns-only
+bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh) --dns-only
 ```
 
-第 8 步根据地区选择预设 DNS。使用 systemd-resolved 的标准 stub 链接时，脚本保留该链接及本地缓存，并验证上游地址和域名解析；失败时尝试恢复原配置。`/etc/resolv.conf` 显示 `127.0.0.53` 是正常的本地存根地址，实际上游 DNS 可用 `resolvectl status` 查看。
+第 8 步复用 Kejilion「国外 DNS 优化」的直接写入思路，将 `/etc/resolv.conf` 设置为普通文件，并写入 `1.1.1.1`、`8.8.8.8`。原配置备份在 `/var/lib/vps-start/dns.*/original`，解析验证失败时尝试自动恢复。没有可用 IPv4 路由或 DNS 由其他服务管理时会停止，不强行改写。
 
-依赖 VPN 或内网分域解析的服务器请先评估 DNS 上游变更的影响。
+这一模式不再使用 systemd-resolved 的本地存根作为应用程序的 DNS 入口。依赖 VPN 或内网分域解析的服务器请先评估影响。
 
 ### 只测试 SSH 迁移
 
 `--ssh-only` 仅执行第 4 步，不重复系统更新和其他调优。命令会先启动超时回滚计时器，再按 Kejilion 的逻辑准备 SSH 服务、添加 5522 并检查监听；在新窗口执行提示的确认命令后才关闭旧端口。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/baseline/v0.1.0-iteration/install.sh) --ssh-only
+bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh) --ssh-only
 ```
 
 ### 只检查 Fail2ban 的 SSH 端口
@@ -58,7 +56,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/baselin
 只读核对当前内核与已安装的目标内核。重启后可用这条命令确认新内核是否生效。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh) --check-kernel
+bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh) --check-kernel
 ```
 
 ### 只设置命令行配色
@@ -66,7 +64,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/in
 已有服务器可单独执行下方命令，无需重复系统升级或修改 SSH 端口。完整流程会自动执行这一步。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh) --prompt-only
+bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh) --prompt-only
 ```
 
 用 root 重新连接 SSH 后，在支持 ANSI 颜色的 Bash 终端中，用户名为紫色，主机名为青色，当前路径为黄色。脚本在 root 的 `.bashrc` 和 Bash 使用的登录配置文件末尾追加带有 `# vps-start: prompt-2` 标记的设置。重复运行不会重复追加。如需恢复原配色，删除这两处标记所在行并重新登录。

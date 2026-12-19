@@ -2,9 +2,9 @@
 # vps-start · 改自 https://github.com/kejilion/sh 的 13 → 66（v4.5.24）
 # 上游用户许可协议 https://blog.kejilion.pro/user-license-agreement/
 # bash install.sh --preview 仅显示菜单，不联网、不执行调优。
-VPS_START_VERSION='v0.2'
+VPS_START_VERSION='v0.3'
 VPS_START_BASE_COMMIT='fc1c71a'
-VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/baseline/v0.1.0-iteration/install.sh'
+VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh'
 VPS_START_STATE='/var/lib/vps-start'
 VPS_START_LOG='/var/log/vps-start'
 gl_hong='\033[31m'
@@ -248,7 +248,7 @@ echo -e "4. 设置 SSH 端口为 ${gl_huang}5522${gl_bai}，自动检查配置�
 echo -e "5. 启动fail2ban防御SSH暴力破解"
 echo -e "6. 开启${gl_huang}BBR${gl_bai}加速"
 echo -e "7. 设置时区到${gl_huang}上海${gl_bai}"
-echo -e "8. 自动优化DNS地址${gl_huang}海外: 1.1.1.1 8.8.8.8  国内: 223.5.5.5 183.60.83.19${gl_bai}"
+echo -e "8. 设置 DNS 地址为 ${gl_huang}1.1.1.1 8.8.8.8${gl_bai}"
 echo -e "9. 设置网络为${gl_huang}ipv4优先${gl_bai}"
 echo -e "10. 安装基础工具${gl_huang}docker wget sudo tar unzip socat btop nano vim${gl_bai}"
 echo -e "11. Linux系统内核参数优化${gl_huang}自动根据网络环境调优${gl_bai}"
@@ -309,62 +309,54 @@ if command -v apt-get >/dev/null; then
 	linux_clean() { apt-get clean; }
 fi
 
-# 保留上游的地区判断和持久化配置，只切换 systemd 管理的 DNS 链接。
+# 改自 Kejilion 菜单「国外 DNS 优化」：直接写入 resolv.conf。
+# 在 systemd-resolved 的 stub 链接上先生成普通文件，避免改写 /run 下的临时目标。
 vps_dns_apply() (
-	local link=/etc/resolv.conf upstream=/run/systemd/resolve/resolv.conf
-	local conf=/etc/systemd/resolved.conf.d/90-kpanel.conf target managed=0 immutable=false
-	local saved ns expected addr host flags cmd
-	for cmd in getent timeout; do command -v "$cmd" >/dev/null || exit 1; done
+	local link=/etc/resolv.conf target saved new host flags immutable=false
+	local dns1=1.1.1.1 dns2=8.8.8.8
+	for host in getent timeout ip; do command -v "$host" >/dev/null || exit 1; done
+	ip -4 route get "$dns1" >/dev/null 2>&1 || { echo '[FAIL] 无可用 IPv4 路由，未切换到 IPv4 DNS' >&2; exit 1; }
+	[[ -e $link || -L $link ]] || { echo '[FAIL] 缺少 /etc/resolv.conf' >&2; exit 1; }
 	target=$(readlink -f "$link") || exit 1
 	case "$target" in
-		/run/systemd/resolve/stub-resolv.conf|"$upstream")
-			[[ -L $link && ! -L $conf ]] && /usr/bin/systemctl is-active --quiet systemd-resolved.service ||
-				{ echo "[FAIL] 请检查 systemd-resolved 服务及配置"; exit 1; }
-			managed=1 ;;
-		*)
-			[[ ! -L $link && -f $link ]] || { echo "[FAIL] DNS 由其他服务管理，未修改"; exit 1; }
-			flags=$(lsattr -d "$link" 2>/dev/null | awk '{print $1}')
-			if [[ $flags == *i* ]]; then immutable=true; fi ;;
+		/run/systemd/resolve/stub-resolv.conf|/run/systemd/resolve/resolv.conf)
+			[[ -L $link ]] || exit 1 ;;
+		"$link") [[ -f $link && ! -L $link ]] || exit 1 ;;
+		*) echo '[FAIL] DNS 由其他服务管理，未修改' >&2; exit 1 ;;
 	esac
-	saved=$(mktemp -d /etc/.vps-start-dns.XXXXXXXX) || exit 1
+	if [[ ! -L $link ]] && [[ $(awk '$1=="nameserver" {print $2}' "$link" | paste -sd ' ' -) == "$dns1 $dns2" ]]; then
+		for host in github.com ubuntu.com; do
+			if timeout 8 getent -s dns ahostsv4 "$host" >/dev/null 2>&1; then
+				echo "DNS地址: $dns1 $dns2（已配置）"
+				exit 0
+			fi
+		done
+		echo '[FAIL] DNS 地址已配置，但域名解析失败' >&2
+		exit 1
+	fi
+	saved=$(mktemp -d "$VPS_START_STATE/dns.XXXXXXXX") || exit 1
 	cp -Pp "$link" "$saved/original" || exit 1
-	if (( managed )) && [[ -e $conf ]]; then cp -p "$conf" "$saved/config" || exit 1; fi
+	if [[ ! -L $link ]]; then
+		flags=$(lsattr -d "$link" 2>/dev/null | awk '{print $1}')
+		[[ $flags == *i* ]] && immutable=true
+	fi
+	new=$(mktemp /etc/.vps-start-resolv.XXXXXXXX) || exit 1
+	printf 'nameserver %s\nnameserver %s\n' "$dns1" "$dns2" >"$new" || exit 1
+	chmod 644 "$new" || exit 1
 	trap 'exit 1' INT TERM HUP
 	trap 'rc=$?
 		if (( rc != 0 )); then
-			echo "[WARN] DNS 更新或解析验证失败，正在恢复配置（备份目录 $saved）" >&2
-			if (( managed )); then
-				if [[ -f $saved/config ]]; then
-					cp -p "$saved/config" "$conf" || exit 1
-				else
-					rm -f -- "$conf" || exit 1
-				fi
-				mv -Tf "$saved/original" "$link" || exit 1
-				/usr/bin/systemctl reload-or-restart systemd-resolved.service || exit 1
-			else
-				kpanel_dns_restore_file "$link" "$saved/original" true "$immutable" || exit 1
-			fi
+			echo "[WARN] DNS 验证失败，正在恢复原配置（备份：$saved/original）" >&2
+			if [[ -e $link && ! -L $link ]]; then chattr -i "$link" 2>/dev/null || :; fi
+			cp -Pp "$saved/original" "$saved/restore" && mv -Tf "$saved/restore" "$link" || echo "[FAIL] 自动恢复失败，请使用备份：$saved/original" >&2
+			if [[ $immutable == true && -f $link ]]; then chattr +i "$link" || :; fi
 		fi
-		rm -f -- "$saved/original" "$saved/config" "$saved/new"
-		rmdir "$saved"' EXIT
-	kpanel_system_tuning_run_item dns-auto || exit 1
-	if (( managed )); then
-		[[ -s $upstream ]] || exit 1
-		expected=$(sed -n 's/^DNS=//p' "$conf")
-		[[ -n $expected ]] || exit 1
-		local -a addresses
-		IFS=" " read -r -a addresses <<<"$expected"
-		(( ${#addresses[@]} )) || exit 1
-		for addr in "${addresses[@]}"; do
-			awk -v ip="$addr" '$1=="nameserver" && $2==ip {found=1} END {exit !found}' "$upstream" || exit 1
-		done
-		# 保留 systemd-resolved 的 stub 链接和本地缓存。
-	fi
-	ns=$(awk '$1=="nameserver" {print $2}' "$link" | paste -sd ' ' -)
-	[[ -n $ns ]] || exit 1
+		rm -f -- "$new" "$saved/restore"' EXIT
+	if [[ $immutable == true ]]; then chattr -i "$link" || exit 1; fi
+	mv -Tf "$new" "$link" || exit 1
 	for host in github.com ubuntu.com; do
-		if timeout 8 getent -s dns ahosts "$host" >/dev/null; then
-			echo "DNS地址: $ns"
+		if timeout 8 getent -s dns ahostsv4 "$host" >/dev/null 2>&1; then
+			echo "DNS地址: $dns1 $dns2（原配置备份：$saved/original）"
 			exit 0
 		fi
 	done
