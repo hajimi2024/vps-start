@@ -37,9 +37,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/in
 bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/install.sh) --dns-only
 ```
 
-第 8 步根据地区选择预设 DNS。使用 systemd-resolved 的标准 stub 链接时，脚本保留持久配置，将 `/etc/resolv.conf` 指向 `/run/systemd/resolve/resolv.conf`。科技 Lion 的系统信息将显示系统维护的上游列表，可能包含网卡提供的 DNS。脚本验证域名解析，失败时尝试恢复原配置。
+第 8 步根据地区选择预设 DNS。使用 systemd-resolved 的标准 stub 链接时，脚本保留该链接及本地缓存，并验证上游地址和域名解析；失败时尝试恢复原配置。`/etc/resolv.conf` 显示 `127.0.0.53` 是正常的本地存根地址，实际上游 DNS 可用 `resolvectl status` 查看。
 
-直接读取该文件的程序会绕过 systemd-resolved 的本地缓存和按接口选择 DNS 的机制。依赖 VPN 或内网分域解析的服务器请先评估影响。
+依赖 VPN 或内网分域解析的服务器请先评估 DNS 上游变更的影响。
 
 ### 只测试 SSH 迁移
 

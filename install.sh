@@ -316,7 +316,7 @@ vps_dns_apply() (
 	target=$(readlink -f "$link") || exit 1
 	case "$target" in
 		/run/systemd/resolve/stub-resolv.conf|"$upstream")
-			[[ -L $link && ! -L $conf ]] && systemctl is-active --quiet systemd-resolved.service ||
+			[[ -L $link && ! -L $conf ]] && /usr/bin/systemctl is-active --quiet systemd-resolved.service ||
 				{ echo "[FAIL] 请检查 systemd-resolved 服务及配置"; exit 1; }
 			managed=1 ;;
 		*)
@@ -338,7 +338,7 @@ vps_dns_apply() (
 					rm -f -- "$conf" || exit 1
 				fi
 				mv -Tf "$saved/original" "$link" || exit 1
-				systemctl reload-or-restart systemd-resolved.service || exit 1
+				/usr/bin/systemctl reload-or-restart systemd-resolved.service || exit 1
 			else
 				kpanel_dns_restore_file "$link" "$saved/original" true "$immutable" || exit 1
 			fi
@@ -356,9 +356,7 @@ vps_dns_apply() (
 		for addr in "${addresses[@]}"; do
 			awk -v ip="$addr" '$1=="nameserver" && $2==ip {found=1} END {exit !found}' "$upstream" || exit 1
 		done
-		if [[ $target != "$upstream" ]]; then
-			ln -s "$upstream" "$saved/new" && mv -Tf "$saved/new" "$link" || exit 1
-		fi
+		# 保留 systemd-resolved 的 stub 链接和本地缓存。
 	fi
 	ns=$(awk '$1=="nameserver" {print $2}' "$link" | paste -sd ' ' -)
 	[[ -n $ns ]] || exit 1
