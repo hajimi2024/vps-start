@@ -2,7 +2,7 @@
 # vps-start · 改自 https://github.com/kejilion/sh 的 13 → 66（v4.5.24）
 # 上游用户许可协议 https://blog.kejilion.pro/user-license-agreement/
 # bash install.sh --preview 仅显示菜单，不联网、不执行调优。
-VPS_START_VERSION='v0.1.0-baseline'
+VPS_START_VERSION='v0.2'
 VPS_START_BASE_COMMIT='fc1c71a'
 VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/baseline/v0.1.0-iteration/install.sh'
 VPS_START_STATE='/var/lib/vps-start'

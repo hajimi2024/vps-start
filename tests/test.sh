@@ -16,7 +16,7 @@ run() {
 }
 
 run 'shell syntax' bash -n install.sh
-run 'version file' test "$(<VERSION)" = 'v0.1.0-baseline'
+run 'version file' test "$(<VERSION)" = 'v0.2'
 run 'version output' bash install.sh --version
 run 'preview' bash install.sh --preview
 if grep -q 'kpanel_system_tuning_menu_item swap-1g' install.sh; then
