@@ -6,29 +6,21 @@
 
 ## 一键运行
 
-> [!WARNING]
-> 完整运行会先增加 **TCP 5522**，旧端口暂时保留。请在服务商防火墙或安全组中允许你的管理 IP 访问该端口，并保留旧 SSH 窗口和网页控制台救援入口。
-
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh)
-```
-
-这条命令执行完整的 12 步调优，不会自动重启。
-
-## 运行后如何登录
-
-1. 保留原窗口，在 Termius 新建连接，沿用原 IP、用户名和登录凭据，将端口填为 `5522`。
-2. 新窗口进入命令行后，在该窗口执行脚本输出的完整 `curl ... --confirm-ssh <操作编号>` 命令（不要直接输入不存在的 `install.sh` 文件）。
-
-   例如，某次运行可能显示：
+1. **准备**：在服务商后台配置 SSH 公钥，放行 TCP 22 和 5522；用初始端口登录 VPS。
+2. **运行**：在 SSH 窗口执行一次：
 
    ```bash
-   bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh) --confirm-ssh 20261219T100525-29260
+   bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh)
    ```
 
-   `20261219T100525-29260` 只是上次测试的编号；每次运行都会生成新编号。请复制**本次脚本显示的整条命令**，在新开的 5522 窗口执行。只有看到 `[OK] SSH 5522 已确认，旧端口已关闭` 才算确认成功；出现 `[FAIL]` 则不要关闭旧窗口或重启。
-3. 确认命令会关闭旧端口；若 10 分钟内没有确认，systemd 定时器自动恢复原 SSH 配置。
-4. 当前新会话确认为 root 公钥登录且 `/root/.ssh/authorized_keys` 有效时，才会关闭 root 密码登录；否则只关闭旧端口并保留密码认证。
+3. **确认新端口**：如果本次从 22 迁移到 5522，保留原窗口，用 Termius 新开 **5522** 连接，并在**新窗口**执行下面这条固定命令：
+
+   ```bash
+   bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.3/install.sh) --confirm-ssh "$(cat /var/lib/vps-start/pending)"
+   ```
+
+   命令会自动读取本次操作编号，不用手填。看到 `[OK] SSH 5522 已确认，旧端口已关闭` 才算成功。请在 **10 分钟内**完成，否则脚本会恢复原 SSH 配置。若运行前 SSH 已是 5522，本次没有待确认操作，跳过这一步。
+4. **重启验收**：确认 5522 能重新登录、旧端口不能登录后，手动重启 VPS；重启后再用 5522 登录，查看 Kejilion 系统信息，确认内核、`bbr fq` 和 DNS 生效。
 
 ## 完整流程
 
