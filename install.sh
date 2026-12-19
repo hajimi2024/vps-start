@@ -518,12 +518,17 @@ vps_ssh_verify() (
 )
 
 vps_fail2ban_port() {
-	local file=/etc/fail2ban/jail.d/90-vps-start.local action port
+	local file=/etc/fail2ban/jail.d/90-vps-start.local action port attempt
 	[[ -f $file && ! -L $file ]] && grep -qxF '# managed by vps-start' "$file" || {
 		[[ ! -e $file && ! -L $file ]] || { echo '[FAIL] Fail2ban 配置文件已存在且不属于 VPS Start' >&2; return 1; }
 		printf '# managed by vps-start\n[sshd]\nport = 5522\n' >"$file" || return 1
 	}
 	/usr/bin/systemctl restart fail2ban.service || return 1
+	for attempt in {1..20}; do
+		fail2ban-client ping >/dev/null 2>&1 && break
+		sleep 0.5
+	done
+	fail2ban-client ping >/dev/null 2>&1 || { echo '[FAIL] Fail2ban 重启后未就绪' >&2; return 1; }
 	action=$(fail2ban-client get sshd actions | awk 'NR==2 {print $1}') || return 1
 	[[ -n $action ]] || return 1
 	port=$(fail2ban-client get sshd action "$action" port) || return 1
