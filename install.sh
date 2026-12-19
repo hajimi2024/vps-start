@@ -92,6 +92,7 @@ vps_start_allow_tcp_5522() {
 
 vps_start_confirm_ssh() {
 	local id=$1 tx="$VPS_START_STATE/$1" peer sport addr port
+	[[ $id =~ ^[0-9]{8}T[0-9]{6}-[0-9]+$ ]] || { echo '[FAIL] 无效的 SSH 操作编号' >&2; return 1; }
 	[[ -f "$VPS_START_STATE/pending" && $(cat "$VPS_START_STATE/pending") == "$id" ]] || return 1
 	[[ -d $tx && -f "$tx/connection" && -f "$tx/sshd_config" ]] || return 1
 	read -r peer sport addr port <<<"${SSH_CONNECTION:-}"
