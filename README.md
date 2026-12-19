@@ -87,6 +87,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/main/in
 
 - **版本识别**：`bash install.sh --version` 会显示 VPS Start 版本、基线提交和 Kejilion 版本。
 - **SSH 恢复**：迁移事务保存在 `/var/lib/vps-start`，运行日志保存在 `/var/log/vps-start`；脚本不删除 `sshd_config.d` 或 `ssh_config.d`。
+- **Ubuntu SSH socket**：若 `ssh.socket` 正在接管监听，迁移时会使用 Kejilion 的服务切换函数启用 `ssh.service`；超时回滚会恢复原来的 socket 启动方式。
 - **重复执行**：全局锁阻止并发运行；已有服务器会跳过已有 Swap，SSH 已是 5522 且监听正常时不重复迁移。DNS、时区和网络参数仍由固定 Kejilion 逻辑管理。
 - **防火墙**：只在检测到活动 UFW 或 firewalld 时尝试增加 TCP 5522；没有本机防火墙时提醒你配置云防火墙，不自动开放其他端口。
 - **每次在线运行**。上面的命令通过 Bash 进程替换执行，不在 VPS 上保存 `install.sh`。运行时会生成临时文件，并在正常退出时清理上游主脚本。系统配置和已安装的软件会保留。

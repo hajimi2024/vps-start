@@ -23,11 +23,7 @@ vps_start_lock() {
 }
 
 vps_start_restart_ssh() {
-	if systemctl is-active --quiet ssh.socket 2>/dev/null; then
-		systemctl daemon-reload && systemctl restart ssh.socket ssh.service
-	else
-		systemctl restart ssh.service 2>/dev/null || systemctl restart sshd.service
-	fi
+	systemctl restart ssh.service 2>/dev/null || systemctl restart sshd.service
 }
 
 vps_start_ssh_session_publickey() {
@@ -69,7 +65,9 @@ vps_start_arm_ssh_rollback() {
 		printf '%s\n' '[[ -f "$tx/sshd_config" ]] && cp -p "$tx/sshd_config" /etc/ssh/sshd_config'
 		printf '%s\n' 'if [[ -f "$tx/ufw-added" ]] && command -v ufw >/dev/null; then ufw --force delete allow 5522/tcp >/dev/null 2>&1 || :; fi'
 		printf '%s\n' 'if [[ -f "$tx/firewalld-added" ]] && command -v firewall-cmd >/dev/null; then firewall-cmd --quiet --permanent --remove-port=5522/tcp || :; firewall-cmd --quiet --reload || :; fi'
-		printf '%s\n' 'sshd -t && (systemctl restart ssh.socket ssh.service 2>/dev/null || systemctl restart ssh.service || systemctl restart sshd.service)'
+		printf '%s\n' 'if sshd -t; then'
+		printf '%s\n' '  if [[ -f "$tx/socket-was-active" ]]; then systemctl enable ssh.socket >/dev/null 2>&1 || :; systemctl restart ssh.socket ssh.service; else systemctl restart ssh.service || systemctl restart sshd.service; fi'
+		printf '%s\n' 'fi'
 		printf '%s\n' 'rm -f "$state/pending" "/etc/systemd/system/vps-start-$id.timer" "/etc/systemd/system/vps-start-$id.service"'
 		printf '%s\n' 'systemctl daemon-reload'
 	} >"$tx/rollback.sh" || return 1
@@ -495,6 +493,10 @@ vps_ssh_verify() (
 	printf '\n# vps-start: temporary-old-port\nPort %s\n# vps-start: target-port\nPort 5522\n' "$old_port" >>"$vs_config" || return 1
 	vps_start_allow_tcp_5522 "$tx" || return 1
 	sshd -t || return 1
+	if systemctl is-active --quiet ssh.socket 2>/dev/null; then
+		: >"$tx/socket-was-active" || return 1
+		kpanel_system_tuning_prepare_ssh_service || { echo '[FAIL] SSH socket 切换为服务模式失败，等待自动回滚' >&2; return 1; }
+	fi
 	vps_start_restart_ssh || return 1
 	if ! vps_ssh_ready; then
 		echo '[FAIL] 5522 未监听，等待回滚或保留当前会话排查' >&2
