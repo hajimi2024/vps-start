@@ -25,11 +25,11 @@ if grep -q 'kpanel_system_tuning_menu_item swap-1g' install.sh; then
 else
 	echo '[OK] swap wrapper boundary'
 fi
-if grep -qE '^[[:space:]]*(command )?install -d' install.sh; then
-	echo '[FAIL] non-absolute install command may be shadowed by Kejilion'
+if grep -qE '^[[:space:]]*(command )?install -d|/usr/bin/install -d' install.sh; then
+	echo '[FAIL] install command remains in directory setup'
 	fail=1
 else
-	echo '[OK] system install command uses absolute path'
+	echo '[OK] directory setup uses mkdir/chmod'
 fi
 
 rm -f /tmp/vps-start-test.out
