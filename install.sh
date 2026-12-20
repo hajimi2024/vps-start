@@ -2,9 +2,9 @@
 # vps-start · 改自 https://github.com/kejilion/sh 的 13 → 66（v4.5.24）
 # 上游用户许可协议 https://blog.kejilion.pro/user-license-agreement/
 # bash install.sh --preview 仅显示菜单，不联网、不执行调优。
-VPS_START_VERSION='v0.4.3'
+VPS_START_VERSION='v0.4.4'
 VPS_START_BASE_COMMIT='fc1c71a'
-VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.3/install.sh'
+VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.4/install.sh'
 VPS_START_STATE='/var/lib/vps-start'
 VPS_START_LOG='/var/log/vps-start'
 gl_hong='\033[31m'
@@ -181,7 +181,7 @@ vps_start_confirm_ssh() {
 	echo "[OK] SSH 5522 已确认，旧端口已关闭，操作编号 $id"
 	[[ -n $old_port ]] && echo "[CLOSE] SSH $old_port"
 	echo '最终检查（可复制执行）：'
-	printf '%b%s%b\n' "$gl_qing" 'sshd -T -C "user=root,host=$(hostname),addr=${SSH_CONNECTION%% *}" | grep -E '\''^(port|permitrootlogin|passwordauthentication|kbdinteractiveauthentication) '\''; fail2ban-client get sshd action nftables port' "$gl_bai"
+	printf '%b%s%b\n' "$gl_qing" 'sshd -T -C "user=root,host=$(hostname),addr=${SSH_CONNECTION%% *}" | grep -E '\''^(port|permitrootlogin|passwordauthentication|kbdinteractiveauthentication) '\''; action=$(fail2ban-client get sshd actions | awk '\''NR==2 {print $1}'\''); fail2ban-client get sshd action "$action" port' "$gl_bai"
 	if [[ ! -f $tx/full-run-ok ]]; then
 		echo '[WARN] 一条龙流程尚未确认完成，本次不提示重启；请等待原窗口结束并检查结果。'
 		return 0
