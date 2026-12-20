@@ -2,9 +2,9 @@
 # vps-start · 改自 https://github.com/kejilion/sh 的 13 → 66（v4.5.24）
 # 上游用户许可协议 https://blog.kejilion.pro/user-license-agreement/
 # bash install.sh --preview 仅显示菜单，不联网、不执行调优。
-VPS_START_VERSION='v0.4.2'
+VPS_START_VERSION='v0.4.3'
 VPS_START_BASE_COMMIT='fc1c71a'
-VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.2/install.sh'
+VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.3/install.sh'
 VPS_START_STATE='/var/lib/vps-start'
 VPS_START_LOG='/var/log/vps-start'
 gl_hong='\033[31m'
@@ -24,7 +24,7 @@ vps_start_lock() {
 }
 
 vps_start_restart_ssh() {
-	systemctl restart ssh.service 2>/dev/null || systemctl restart sshd.service
+	/usr/bin/systemctl restart ssh.service 2>/dev/null || /usr/bin/systemctl restart sshd.service
 }
 
 vps_start_ensure_sshd_runtime_dir() {
@@ -44,11 +44,11 @@ vps_start_close_old_ssh_listener() {
 	[[ $port =~ ^[0-9]+$ && $port != 5522 ]] || return 1
 	listeners=$(ss -H -ltnp "sport = :$port") || return 1
 	[[ -n $listeners ]] || return 0
-	if systemctl is-active --quiet ssh.socket; then
+	if /usr/bin/systemctl is-active --quiet ssh.socket; then
 		echo "[FAIL] ssh.socket 仍占用旧端口 $port" >&2
 		return 1
 	fi
-	mainpid=$(systemctl show -p MainPID --value ssh.service) || return 1
+	mainpid=$(/usr/bin/systemctl show -p MainPID --value ssh.service) || return 1
 	[[ $mainpid =~ ^[1-9][0-9]*$ ]] || return 1
 	while IFS= read -r line; do
 		[[ $line == *'"sshd"'* && $line =~ pid=([0-9]+) ]] || return 1
@@ -87,7 +87,7 @@ vps_start_recover_stale_ssh() {
 	if [[ -f "$tx/sshd_config" ]] && grep -q '# vps-start: ' /etc/ssh/sshd_config 2>/dev/null; then
 		cp -p "$tx/sshd_config" /etc/ssh/sshd_config || return 1
 		rm -f "$VPS_START_STATE/pending" "/etc/systemd/system/vps-start-$id.timer" "/etc/systemd/system/vps-start-$id.service"
-		systemctl daemon-reload >/dev/null 2>&1 || :
+		/usr/bin/systemctl daemon-reload >/dev/null 2>&1 || :
 		echo "[WARN] 已恢复上次未完成的 SSH 事务：$id"
 	fi
 }
@@ -177,7 +177,7 @@ vps_start_confirm_ssh() {
 		vps_start_close_old_ssh_listener "$old_port" || { echo '[FAIL] 旧 SSH 监听未安全关闭，等待自动回滚' >&2; return 1; }
 	fi
 	rm -f "$VPS_START_STATE/pending" "/etc/systemd/system/vps-start-$id.timer" "/etc/systemd/system/vps-start-$id.service"
-	systemctl daemon-reload
+	/usr/bin/systemctl daemon-reload
 	echo "[OK] SSH 5522 已确认，旧端口已关闭，操作编号 $id"
 	[[ -n $old_port ]] && echo "[CLOSE] SSH $old_port"
 	echo '最终检查（可复制执行）：'
@@ -194,7 +194,7 @@ vps_start_confirm_ssh() {
 	read -r -p '现在重启 VPS？[y/n]（y 或回车确认，其他输入取消）：' answer </dev/tty || { echo '[SKIP] 已取消重启'; return 0; }
 	if [[ -z $answer || $answer == y ]]; then
 		echo '[OK] 正在重启 VPS'
-		systemctl reboot || { echo '[FAIL] 重启命令执行失败' >&2; return 1; }
+		/usr/bin/systemctl reboot || { echo '[FAIL] 重启命令执行失败' >&2; return 1; }
 	else
 		echo '[SKIP] 已取消重启'
 	fi
@@ -535,10 +535,10 @@ vps_ssh_verify() (
 		return 1
 	fi
 	old_port=$ports
-	if command -v systemctl >/dev/null 2>&1 &&
-		! systemctl is-active --quiet ssh.service &&
-		! systemctl is-active --quiet sshd.service &&
-		! systemctl is-active --quiet ssh.socket; then
+	if [[ -x /usr/bin/systemctl ]] &&
+		! /usr/bin/systemctl is-active --quiet ssh.service &&
+		! /usr/bin/systemctl is-active --quiet sshd.service &&
+		! /usr/bin/systemctl is-active --quiet ssh.socket; then
 		echo '[FAIL] SSH 服务与 socket 均未正常运行；先恢复 SSH 服务，再迁移端口' >&2
 		return 1
 	fi
