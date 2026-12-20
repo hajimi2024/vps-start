@@ -2,9 +2,9 @@
 # vps-start · 改自 https://github.com/kejilion/sh 的 13 → 66（v4.5.24）
 # 上游用户许可协议 https://blog.kejilion.pro/user-license-agreement/
 # bash install.sh --preview 仅显示菜单，不联网、不执行调优。
-VPS_START_VERSION='v0.4.4'
+VPS_START_VERSION='v0.4.5'
 VPS_START_BASE_COMMIT='fc1c71a'
-VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.4/install.sh'
+VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.5/install.sh'
 VPS_START_STATE='/var/lib/vps-start'
 VPS_START_LOG='/var/log/vps-start'
 gl_hong='\033[31m'
@@ -148,7 +148,7 @@ vps_start_allow_tcp_5522() {
 }
 
 vps_start_confirm_ssh() {
-	local id=$1 tx="$VPS_START_STATE/$1" peer sport addr port old_port
+	local id=$1 tx="$VPS_START_STATE/$1" peer sport addr port old_port effective action f2b_port
 	[[ $id =~ ^[0-9]{8}T[0-9]{6}-[0-9]+$ ]] || { echo '[FAIL] 无效的 SSH 操作编号' >&2; return 1; }
 	[[ -f "$VPS_START_STATE/pending" && $(cat "$VPS_START_STATE/pending") == "$id" ]] || return 1
 	[[ -d $tx && -f "$tx/connection" && -f "$tx/sshd_config" ]] || return 1
@@ -180,8 +180,20 @@ vps_start_confirm_ssh() {
 	/usr/bin/systemctl daemon-reload
 	echo "[OK] SSH 5522 已确认，旧端口已关闭，操作编号 $id"
 	[[ -n $old_port ]] && echo "[CLOSE] SSH $old_port"
-	echo '最终检查（可复制执行）：'
-	printf '%b%s%b\n' "$gl_qing" 'sshd -T -C "user=root,host=$(hostname),addr=${SSH_CONNECTION%% *}" | grep -E '\''^(port|permitrootlogin|passwordauthentication|kbdinteractiveauthentication) '\''; action=$(fail2ban-client get sshd actions | awk '\''NR==2 {print $1}'\''); fail2ban-client get sshd action "$action" port' "$gl_bai"
+	echo '最终检查：'
+	if effective=$(sshd -T -C "user=root,host=$(hostname),addr=$peer"); then
+		awk '$1 ~ /^(port|permitrootlogin|passwordauthentication|kbdinteractiveauthentication)$/ {
+			printf "\033[1;31m%s\033[0m \033[1;32m%s\033[0m\n", $1, $2
+		}' <<<"$effective"
+	else
+		echo '[WARN] 无法读取 root SSH 有效配置'
+	fi
+	action=$(fail2ban-client get sshd actions 2>/dev/null | awk 'NR==2 {print $1}')
+	if [[ -n $action ]] && f2b_port=$(fail2ban-client get sshd action "$action" port 2>/dev/null); then
+		printf '\033[1;31mfail2ban\033[0m \033[1;32m%s\033[0m\n' "$f2b_port"
+	else
+		echo '[WARN] Fail2ban SSH 动作暂不可读取'
+	fi
 	if [[ ! -f $tx/full-run-ok ]]; then
 		echo '[WARN] 一条龙流程尚未确认完成，本次不提示重启；请等待原窗口结束并检查结果。'
 		return 0
