@@ -2,9 +2,9 @@
 # vps-start · 改自 https://github.com/kejilion/sh 的 13 → 66（v4.5.24）
 # 上游用户许可协议 https://blog.kejilion.pro/user-license-agreement/
 # bash install.sh --preview 仅显示菜单，不联网、不执行调优。
-VPS_START_VERSION='v0.4.5'
+VPS_START_VERSION='v0.4.6'
 VPS_START_BASE_COMMIT='fc1c71a'
-VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.5/install.sh'
+VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.6/install.sh'
 VPS_START_STATE='/var/lib/vps-start'
 VPS_START_LOG='/var/log/vps-start'
 gl_hong='\033[31m'
@@ -180,17 +180,25 @@ vps_start_confirm_ssh() {
 	/usr/bin/systemctl daemon-reload
 	echo "[OK] SSH 5522 已确认，旧端口已关闭，操作编号 $id"
 	[[ -n $old_port ]] && echo "[CLOSE] SSH $old_port"
-	echo '最终检查：'
+	echo '最终检查（左侧字段名固定红色；右侧绿色符合预期，红色需检查）：'
 	if effective=$(sshd -T -C "user=root,host=$(hostname),addr=$peer"); then
 		awk '$1 ~ /^(port|permitrootlogin|passwordauthentication|kbdinteractiveauthentication)$/ {
-			printf "\033[1;31m%s\033[0m \033[1;32m%s\033[0m\n", $1, $2
+			ok = ($1 == "port" && $2 == "5522") ||
+				($1 == "permitrootlogin" && ($2 == "without-password" || $2 == "prohibit-password")) ||
+				(($1 == "passwordauthentication" || $1 == "kbdinteractiveauthentication") && $2 == "no")
+			color = ok ? "32" : "31"
+			printf "\033[1;31m%s\033[0m \033[1;%sm%s\033[0m\n", $1, color, $2
 		}' <<<"$effective"
 	else
 		echo '[WARN] 无法读取 root SSH 有效配置'
 	fi
 	action=$(fail2ban-client get sshd actions 2>/dev/null | awk 'NR==2 {print $1}')
 	if [[ -n $action ]] && f2b_port=$(fail2ban-client get sshd action "$action" port 2>/dev/null); then
-		printf '\033[1;31mfail2ban\033[0m \033[1;32m%s\033[0m\n' "$f2b_port"
+		if [[ $f2b_port == 5522 ]]; then
+			printf '\033[1;31mfail2ban\033[0m \033[1;32m%s\033[0m\n' "$f2b_port"
+		else
+			printf '\033[1;31mfail2ban\033[0m \033[1;31m%s\033[0m\n' "$f2b_port"
+		fi
 	else
 		echo '[WARN] Fail2ban SSH 动作暂不可读取'
 	fi
