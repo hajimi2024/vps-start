@@ -2,9 +2,9 @@
 # vps-start · 改自 https://github.com/kejilion/sh 的 13 → 66（v4.5.24）
 # 上游用户许可协议 https://blog.kejilion.pro/user-license-agreement/
 # bash install.sh --preview 仅显示菜单，不联网、不执行调优。
-VPS_START_VERSION='v0.4.1'
+VPS_START_VERSION='v0.4.2'
 VPS_START_BASE_COMMIT='fc1c71a'
-VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.1/install.sh'
+VPS_START_RAW_URL='https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.2/install.sh'
 VPS_START_STATE='/var/lib/vps-start'
 VPS_START_LOG='/var/log/vps-start'
 gl_hong='\033[31m'
@@ -30,6 +30,37 @@ vps_start_restart_ssh() {
 vps_start_ensure_sshd_runtime_dir() {
 	[[ ! -L /run/sshd ]] || { echo '[FAIL] /run/sshd 是符号链接' >&2; return 1; }
 	mkdir -p /run/sshd && chown root:root /run/sshd && chmod 0755 /run/sshd
+}
+
+vps_start_ssh_ready() {
+	sshd -t && sshd -T | grep -qx 'port 5522' &&
+		ss -H -ltnp 'sport = :5522' | awk '
+			/"sshd"/ && $4 !~ /^(127\.|\[::1\]:|\[::ffff:127\.)/ {ok=1}
+			END {exit !ok}'
+}
+
+vps_start_close_old_ssh_listener() {
+	local port=$1 listeners line pid mainpid seen=''
+	[[ $port =~ ^[0-9]+$ && $port != 5522 ]] || return 1
+	listeners=$(ss -H -ltnp "sport = :$port") || return 1
+	[[ -n $listeners ]] || return 0
+	if systemctl is-active --quiet ssh.socket; then
+		echo "[FAIL] ssh.socket 仍占用旧端口 $port" >&2
+		return 1
+	fi
+	mainpid=$(systemctl show -p MainPID --value ssh.service) || return 1
+	[[ $mainpid =~ ^[1-9][0-9]*$ ]] || return 1
+	while IFS= read -r line; do
+		[[ $line == *'"sshd"'* && $line =~ pid=([0-9]+) ]] || return 1
+		pid=${BASH_REMATCH[1]}
+		[[ " $seen " != *" $pid "* ]] || continue
+		seen+=" $pid"
+		[[ $pid != "$mainpid" ]] || return 1
+		ps -o args= -p "$pid" | grep -q '^sshd: .*\[listener\]' || return 1
+		kill -TERM "$pid" || return 1
+	done <<<"$listeners"
+	sleep 1
+	[[ -z $(ss -H -ltnp "sport = :$port") ]] || { echo "[FAIL] 旧端口 $port 仍在监听" >&2; return 1; }
 }
 
 vps_start_ssh_session_publickey() {
@@ -137,10 +168,13 @@ vps_start_confirm_ssh() {
 	vps_start_ensure_sshd_runtime_dir || return 1
 	sshd -t || return 1
 	vps_start_restart_ssh || return 1
-	vps_ssh_ready || { echo '[FAIL] SSH 5522 确认后未正常监听，等待自动回滚' >&2; return 1; }
+	vps_start_ssh_ready || { echo '[FAIL] SSH 5522 确认后未正常监听，等待自动回滚' >&2; return 1; }
 	if [[ -n $old_port && $old_port != 5522 ]] && sshd -T | grep -qx "port $old_port"; then
 		echo "[FAIL] SSH 旧端口 $old_port 仍在有效配置中，等待自动回滚" >&2
 		return 1
+	fi
+	if [[ -n $old_port ]]; then
+		vps_start_close_old_ssh_listener "$old_port" || { echo '[FAIL] 旧 SSH 监听未安全关闭，等待自动回滚' >&2; return 1; }
 	fi
 	rm -f "$VPS_START_STATE/pending" "/etc/systemd/system/vps-start-$id.timer" "/etc/systemd/system/vps-start-$id.service"
 	systemctl daemon-reload
@@ -152,7 +186,7 @@ vps_start_confirm_ssh() {
 		echo '[WARN] 一条龙流程尚未确认完成，本次不提示重启；请等待原窗口结束并检查结果。'
 		return 0
 	fi
-	if [[ ! -r /dev/tty ]]; then
+	if [[ ! -t 0 ]]; then
 		echo '[WARN] 当前没有交互终端，未重启；需要时请手动运行 reboot。'
 		return 0
 	fi
@@ -477,10 +511,7 @@ vps_swap() {
 }
 
 vps_ssh_ready() {
-	sshd -t && sshd -T | grep -qx 'port 5522' &&
-		ss -H -ltnp 'sport = :5522' | awk '
-			/"sshd"/ && $4 !~ /^(127\.|\[::1\]:|\[::ffff:127\.)/ {ok=1}
-			END {exit !ok}'
+	vps_start_ssh_ready
 }
 
 vps_ssh_verify() (
@@ -504,6 +535,17 @@ vps_ssh_verify() (
 		return 1
 	fi
 	old_port=$ports
+	if command -v systemctl >/dev/null 2>&1 &&
+		! systemctl is-active --quiet ssh.service &&
+		! systemctl is-active --quiet sshd.service &&
+		! systemctl is-active --quiet ssh.socket; then
+		echo '[FAIL] SSH 服务与 socket 均未正常运行；先恢复 SSH 服务，再迁移端口' >&2
+		return 1
+	fi
+	if [[ $old_port != 5522 ]] && [[ -n $(ss -H -ltnp 'sport = :5522') ]]; then
+		echo '[FAIL] TCP 5522 已被占用；先确认占用进程，再迁移端口' >&2
+		return 1
+	fi
 	if grep -RIsqE '^[[:space:]]*Port[[:space:]]+' /etc/ssh/sshd_config.d 2>/dev/null; then
 		echo '[FAIL] sshd_config.d 中存在 Port 配置，未自动改写以避免冲突' >&2
 		return 1

@@ -1,6 +1,6 @@
 # vps-start
 
-当前版本：`v0.4.1`（基线提交 `fc1c71a`，Kejilion v4.5.24）。本分支保留固定版本的 Kejilion 一条龙调优，并在调用边界增加 SSH、Swap、日志和恢复保护。
+当前版本：`v0.4.2`（基线提交 `fc1c71a`，Kejilion v4.5.24）。本分支保留固定版本的 Kejilion 一条龙调优，并在调用边界增加 SSH、Swap、日志和恢复保护。
 
 适用于新装 Ubuntu 或 Debian 的 VPS。用 root 登录后，在 Bash 终端中复制命令即可运行，无需手动上传文件。需要安装 `curl`，并能访问 GitHub。
 
@@ -10,7 +10,7 @@
 2. **运行**：在 SSH 窗口执行一次：
 
    ```bash
-   bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.1/install.sh)
+   bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.2/install.sh)
    ```
 
    等待“一条龙系统调优已完成”；若出现 `[FAIL]`，保留当前 SSH 窗口，不要重启。
@@ -18,7 +18,7 @@
 3. **确认新端口**：如果本次从 22 迁移到 5522，流程结束时会显示实际剩余时间和青色确认命令。保留原窗口，用 Termius 新开 **5522** 连接，并在**新窗口**执行：
 
    ```bash
-   bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.1/install.sh) --confirm-ssh "$(cat /var/lib/vps-start/pending)"
+   bash <(curl -fsSL https://raw.githubusercontent.com/hajimi2024/vps-start/v0.4.2/install.sh) --confirm-ssh "$(cat /var/lib/vps-start/pending)"
    ```
 
    命令会自动读取本次操作编号，不用手填。看到 `[OK] SSH 5522 已确认` 和 `[CLOSE] SSH 22` 才算成功；下方会打印可复制的最终检查命令。看到 `[FAIL]` 就保留旧窗口，不要重启。**10 分钟从第 4 步启动回滚计时器时开始计算**；超时会恢复原 SSH 配置。若运行前 SSH 已是 5522，本次没有待确认操作，跳过这一步。
